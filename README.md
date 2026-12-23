@@ -6,16 +6,16 @@ This is an experiment. Blood is pre-alpha, so don't use this in production.
 
 ## Benchmark
 
-Parsing `kimai/vendor` (14910 files) on 24 cores, average over 3 runs, locally:
+Parsing the full Laravel framework (`src/` + Composer `vendor/`, 17944 files) on 4 cores, average over 5 runs, in CI:
 
 | Parser | Avg | Peak mem |
 |:-------|----:|---------:|
-| php-parser-in-blood | 94 ms | 328 MB |
-| [php-parser-in-rust](https://github.com/rectorphp/php-parser-in-rust) | 96 ms | 114 MB |
-| [php-parser-in-go](https://github.com/rectorphp/php-parser-in-go) | 574 ms | 3362 MB |
+| php-parser-in-blood | 593 ms | 260 MB |
+| [php-parser-in-rust](https://github.com/rectorphp/php-parser-in-rust) | 421 ms | 91 MB |
+| [php-parser-in-go](https://github.com/rectorphp/php-parser-in-go) | 2584 ms | 4461 MB |
 
 - The Blood benchmark reads all files before it starts the clock, so its time is parse only and its memory holds every source. The Rust and Go ones read the files while timing.
-- On 4 cores it's 285 ms for Blood and 247 ms for Rust.
+- On 24 cores, on `kimai/vendor` (14910 files), Blood and Rust are even at about 95 ms.
 - The Go benchmark runs with the GC disabled, which explains most of its memory.
 
 CI reruns this on the Laravel framework (`src/` + Composer `vendor/`) on every push and every 12 hours, see the **Summary** of the Benchmark workflow. Run it locally on any corpus:
