@@ -1,0 +1,77 @@
+/// Token stream dump in the format of the Rust `scanner/tokdump.rs` (Go `cmd/tokdump`),
+/// for differential checks of the lexer.
+namespace php_parser
+
+priv const TD_HEX: [u8; 16] = b"0123456789abcdef"
+
+priv fn td_quote(mut out: std.bytes.Bytes, b: [u8]) {
+    out.push_byte('"')
+    for c in b {
+        if c == '\\' || c == '"' {
+            out.push_byte('\\')
+            out.push_byte(c)
+        } else if c >= 0x20 && c <= 0x7e {
+            out.push_byte(c)
+        } else {
+            out.push_str("\\x")
+            out.push_byte(TD_HEX[(c >> 4).to_u64()])
+            out.push_byte(TD_HEX[(c & 15).to_u64()])
+        }
+    }
+    out.push_byte('"')
+}
+
+priv fn td_pos(mut out: std.bytes.Bytes, p: Pos) {
+    out.push_str(" [")
+    out.push_i64(p.start_line.to_i64())
+    out.push_byte(' ')
+    out.push_i64(p.end_line.to_i64())
+    out.push_byte(' ')
+    out.push_i64(p.start_pos.to_i64())
+    out.push_byte(' ')
+    out.push_i64(p.end_pos.to_i64())
+    out.push_str("]\n")
+}
+
+priv fn td_token(mut out: std.bytes.Bytes, t: Tree, tok: Token, indent: u64) {
+    for _ in 0..indent { out.push_byte(' ') }
+    if tok.id == 0 { out.push_str("ID(0)") } else { out.push_str(token_name(tok.id)) }
+    out.push_byte(' ')
+    if tok.has_value {
+        td_quote(mut out, t.src[tok.value_start.to_u64()..tok.value_end.to_u64()])
+    } else {
+        out.push_str("\"\"")
+    }
+    if tok.has_pos { td_pos(mut out, tok.pos) } else { out.push_str(" [nil]\n") }
+    if tok.has_ff {
+        for i in tok.ff_start.to_u64()..tok.ff_end.to_u64() {
+            td_token(mut out, t, t.ff[i], indent + 2)
+        }
+    }
+}
+
+/// Lexes `src` as php8 and appends every token, then every lexer error, to `out`.
+pub fn tokdump(mut out: std.bytes.Bytes, path: str, move src: Vec<u8>, version_text: str, version: Version) {
+    out.push_str("== php8 ")
+    out.push_str(version_text)
+    out.push_byte(' ')
+    out.push_str(path)
+    out.push_byte('\n')
+    let limit = 2 * src.len() + 100
+    let t = Tree.new(move src)
+    let l = Lexer.new(t, version)
+    let done = for _ in 0..limit + 1 {
+        let i = l.lex(mut t)
+        let tok = t.tokens[i.to_u64()]
+        td_token(mut out, t, tok, 0)
+        if tok.id == 0 { break true }
+    } else {
+        false
+    }
+    if !done { out.push_str("LOOP\n") }
+    for e in l.errors {
+        out.push_str("ERR ")
+        td_quote(mut out, std.bytes.of_str(e.msg))
+        td_pos(mut out, e.pos)
+    }
+}

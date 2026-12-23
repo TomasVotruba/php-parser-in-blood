@@ -79,11 +79,27 @@ priv fn bench(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     0
 }
 
+/// `tokens <version> <file>...`: dump the php8 token stream of each file, like the Rust tokdump.
+priv fn dump_tokens(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(version) = Version.parse(args[1]) else { return usage() }
+    let out = std.bytes.Bytes.new()
+    for i in 2..args.len() {
+        let src = try { std.sys.Fs.read(args[i])? } catch { std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("cannot read ${args[i]}")
+            return 2
+        } }
+        tokdump(mut out, args[i], move src, args[1], version)
+    }
+    try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { .. } => return 1 }
+    0
+}
+
 /// `php_parser <file>`: dump the tree of a file as PHP 8.4, like the Go dumper.
 pub fn main() -> u8 needs { std.sys.Host } {
     let args = std.os.args()
     if args.len() >= 4 && args[0] == "dump" { return dump_files(args) }
     if args.len() >= 2 && args[0] == "bench" { return bench(args) }
+    if args.len() >= 3 && args[0] == "tokens" { return dump_tokens(args) }
     if args.len() != 1 { return usage() }
     let src = try { std.sys.Fs.read(args[0])? } catch { std.sys.IoError { .. } => {
         std.sys.Stdio.eprintln("cannot read ${args[0]}")

@@ -1,0 +1,1444 @@
+/// PHP 8 lexer, a hand-written port of the Go ragel `internal/php8` scanner by way of
+/// php-parser-in-rust. Every state picks the longest match, earlier rules winning ties,
+/// and keeps the Go quirks (line breaks Go never records, the cursor moved by the
+/// flexible heredoc check, traps where Go panics on malformed input).
+namespace php_parser
+
+@derive(Copy, Eq)
+priv enum LexState {
+    Main
+    Html
+    Php
+    Property
+    Nowdoc
+    Heredoc
+    Backquote
+    Template
+    HeredocEnd
+    StringVar
+    StringVarIndex
+    StringVarName
+    HaltOpen
+    HaltClose
+    HaltSemicolon
+    HaltEnd
+    // inside an unclosed single quoted string, resumed from a stale Go `cs`
+    QuoteResume
+    // no rule matched: every further call returns the EOF token
+    Error
+}
+
+// step results besides an emitted token id
+priv const STEP_CONTINUE: i32 = -1
+priv const STEP_FAIL: i32 = -2
+priv const STEP_EOF: i32 = -3
+priv const STEP_NONE: i32 = -4
+
+priv const NO_END: u64 = 18_446_744_073_709_551_615
+priv const NO_END_ESCAPED: u64 = 18_446_744_073_709_551_614
+
+// byte classes
+priv const C_NAME_FIRST: u8 = 1
+priv const C_NAME: u8 = 2
+priv const C_WS_LINE: u8 = 4
+priv const C_NEWLINE: u8 = 8
+priv const C_WS: u8 = 16
+priv const C_ALPHA: u8 = 32
+
+// digit classes of number literals
+priv const D_DEC: u8 = 1
+priv const D_HEX: u8 = 2
+priv const D_BIN: u8 = 4
+priv const D_OCT: u8 = 8
+
+priv fn build_class() -> [u8; 256] {
+    let t: [u8; 256] = [0u8; 256]
+    for i in 0..256 {
+        let c: u8 = i.to_u8()
+        let alpha = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        let digit = c >= '0' && c <= '9'
+        let f: u8 = 0
+        if alpha || c == '_' || c >= 128 { f = f | C_NAME_FIRST }
+        if alpha || digit || c == '_' || c >= 128 { f = f | C_NAME }
+        if c == ' ' || c == '\t' || c == 11 || c == 12 {
+            f = f | C_WS | C_WS_LINE
+        }
+        if c == '\r' || c == '\n' { f = f | C_WS_LINE | C_NEWLINE }
+        if alpha { f = f | C_ALPHA }
+        t[i] = f
+    }
+    t
+}
+
+priv fn build_digits() -> [u8; 256] {
+    let t: [u8; 256] = [0u8; 256]
+    for i in 0..256 {
+        let c: u8 = i.to_u8()
+        let f: u8 = 0
+        if c >= '0' && c <= '9' { f = f | D_DEC | D_HEX }
+        if (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F') { f = f | D_HEX }
+        if c == '0' || c == '1' { f = f | D_BIN }
+        if c >= '0' && c <= '7' { f = f | D_OCT }
+        t[i] = f
+    }
+    t
+}
+
+priv const CLASS: [u8; 256] = build_class()
+priv const DIGITS: [u8; 256] = build_digits()
+
+@inline(always)
+priv fn is_name_first(c: u8) -> bool { (CLASS[c.to_u64()] & C_NAME_FIRST) != 0 }
+
+@inline(always)
+priv fn is_name(c: u8) -> bool { (CLASS[c.to_u64()] & C_NAME) != 0 }
+
+@inline(always)
+priv fn is_ws_line(c: u8) -> bool { (CLASS[c.to_u64()] & C_WS_LINE) != 0 }
+
+@inline(always)
+priv fn is_ws(c: u8) -> bool { (CLASS[c.to_u64()] & C_WS) != 0 }
+
+@inline(always)
+priv fn is_newline(c: u8) -> bool { c == '\n' || c == '\r' }
+
+@inline(always)
+priv fn is_alpha(c: u8) -> bool { (CLASS[c.to_u64()] & C_ALPHA) != 0 }
+
+@inline(always)
+priv fn is_digit(c: u8, cls: u8) -> bool { (DIGITS[c.to_u64()] & cls) != 0 }
+
+/// The byte at `i`, or 0 past the end.
+@inline(always)
+priv fn at(data: [u8], i: u64) -> u8 {
+    if i < data.len() { data[i] } else { 0 }
+}
+
+@inline(always)
+priv fn at_is(data: [u8], i: u64, c: u8) -> bool { i < data.len() && data[i] == c }
+
+/// Whether `data[i..]` starts with `lit`, ignoring ASCII case.
+@inline
+priv fn starts_ci(data: [u8], i: u64, lit: str) -> bool {
+    let end = i + lit.len()
+    end <= data.len() && std.bytes.eq_ignore_ascii_case(data, i, end, lit)
+}
+
+priv fn digit_value(c: u8) -> u64 {
+    if c >= '0' && c <= '9' { return (c - '0').to_u64() }
+    if c >= 'a' && c <= 'z' { return (c - 'a').to_u64() + 10 }
+    if c >= 'A' && c <= 'Z' { return (c - 'A').to_u64() + 10 }
+    99
+}
+
+/// Go `strconv.ParseInt(s, base, 0)` succeeds on the digits, underscores removed.
+priv fn fits_int(data: [u8], from: u64, to: u64, base: u64) -> bool {
+    let value: u64 = 0
+    for i in from..to {
+        let c = data[i]
+        if c == '_' { continue }
+        let d = digit_value(c)
+        if d >= base { return false }
+        if value > (std.u64.MAX - d) / base { return false }
+        value = value * base + d
+    }
+    value <= 9_223_372_036_854_775_807
+}
+
+@inline
+priv fn kw(data: [u8], s: u64, e: u64, lit: str) -> bool { std.bytes.eq_ignore_ascii_case(data, s, e, lit) }
+
+/// Keyword token of `data[s..e]`, or 0.
+priv fn keyword(data: [u8], s: u64, e: u64) -> i32 {
+    let n = e - s
+    let c = data[s] | 32
+    if n == 2 {
+        if kw(data, s, e, "as") { return T_AS }
+        if kw(data, s, e, "do") { return T_DO }
+        if kw(data, s, e, "fn") { return T_FN }
+        if kw(data, s, e, "if") { return T_IF }
+        if kw(data, s, e, "or") { return T_LOGICAL_OR }
+        return 0
+    }
+    if n == 3 {
+        if kw(data, s, e, "and") { return T_LOGICAL_AND }
+        if kw(data, s, e, "die") { return T_EXIT }
+        if kw(data, s, e, "for") { return T_FOR }
+        if kw(data, s, e, "new") { return T_NEW }
+        if kw(data, s, e, "try") { return T_TRY }
+        if kw(data, s, e, "use") { return T_USE }
+        if kw(data, s, e, "var") { return T_VAR }
+        if kw(data, s, e, "xor") { return T_LOGICAL_XOR }
+        return 0
+    }
+    if n == 4 {
+        if kw(data, s, e, "case") { return T_CASE }
+        if kw(data, s, e, "echo") { return T_ECHO }
+        if kw(data, s, e, "else") { return T_ELSE }
+        if kw(data, s, e, "eval") { return T_EVAL }
+        if kw(data, s, e, "exit") { return T_EXIT }
+        if kw(data, s, e, "goto") { return T_GOTO }
+        if kw(data, s, e, "list") { return T_LIST }
+        return 0
+    }
+    if n == 5 {
+        if c == 'a' {
+            if kw(data, s, e, "array") { return T_ARRAY }
+            return 0
+        }
+        if c == 'b' {
+            if kw(data, s, e, "break") { return T_BREAK }
+            return 0
+        }
+        if c == 'c' {
+            if kw(data, s, e, "catch") { return T_CATCH }
+            if kw(data, s, e, "class") { return T_CLASS }
+            if kw(data, s, e, "clone") { return T_CLONE }
+            if kw(data, s, e, "const") { return T_CONST }
+            return 0
+        }
+        if kw(data, s, e, "empty") { return T_EMPTY }
+        if kw(data, s, e, "endif") { return T_ENDIF }
+        if kw(data, s, e, "final") { return T_FINAL }
+        if kw(data, s, e, "isset") { return T_ISSET }
+        if kw(data, s, e, "match") { return T_MATCH }
+        if kw(data, s, e, "print") { return T_PRINT }
+        if kw(data, s, e, "throw") { return T_THROW }
+        if kw(data, s, e, "trait") { return T_TRAIT }
+        if kw(data, s, e, "unset") { return T_UNSET }
+        if kw(data, s, e, "while") { return T_WHILE }
+        if kw(data, s, e, "yield") { return T_YIELD }
+        return 0
+    }
+    if n == 6 {
+        if kw(data, s, e, "elseif") { return T_ELSEIF }
+        if kw(data, s, e, "endfor") { return T_ENDFOR }
+        if kw(data, s, e, "global") { return T_GLOBAL }
+        if kw(data, s, e, "public") { return T_PUBLIC }
+        if kw(data, s, e, "return") { return T_RETURN }
+        if kw(data, s, e, "static") { return T_STATIC }
+        if kw(data, s, e, "switch") { return T_SWITCH }
+        return 0
+    }
+    if n == 7 {
+        if kw(data, s, e, "default") { return T_DEFAULT }
+        if kw(data, s, e, "declare") { return T_DECLARE }
+        if kw(data, s, e, "extends") { return T_EXTENDS }
+        if kw(data, s, e, "finally") { return T_FINALLY }
+        if kw(data, s, e, "foreach") { return T_FOREACH }
+        if kw(data, s, e, "include") { return T_INCLUDE }
+        if kw(data, s, e, "private") { return T_PRIVATE }
+        if kw(data, s, e, "require") { return T_REQUIRE }
+        if kw(data, s, e, "__dir__") { return T_DIR }
+        return 0
+    }
+    if n == 8 {
+        if kw(data, s, e, "abstract") { return T_ABSTRACT }
+        if kw(data, s, e, "callable") { return T_CALLABLE }
+        if kw(data, s, e, "continue") { return T_CONTINUE }
+        if kw(data, s, e, "endwhile") { return T_ENDWHILE }
+        if kw(data, s, e, "function") { return T_FUNCTION }
+        if kw(data, s, e, "readonly") { return T_READONLY }
+        if kw(data, s, e, "__file__") { return T_FILE }
+        if kw(data, s, e, "__line__") { return T_LINE }
+        return 0
+    }
+    if n == 9 {
+        if kw(data, s, e, "cfunction") { return T_FUNCTION }
+        if kw(data, s, e, "endswitch") { return T_ENDSWITCH }
+        if kw(data, s, e, "insteadof") { return T_INSTEADOF }
+        if kw(data, s, e, "interface") { return T_INTERFACE }
+        if kw(data, s, e, "namespace") { return T_NAMESPACE }
+        if kw(data, s, e, "protected") { return T_PROTECTED }
+        if kw(data, s, e, "__class__") { return T_CLASS_C }
+        if kw(data, s, e, "__trait__") { return T_TRAIT_C }
+        return 0
+    }
+    if n == 10 {
+        if kw(data, s, e, "enddeclare") { return T_ENDDECLARE }
+        if kw(data, s, e, "endforeach") { return T_ENDFOREACH }
+        if kw(data, s, e, "implements") { return T_IMPLEMENTS }
+        if kw(data, s, e, "instanceof") { return T_INSTANCEOF }
+        if kw(data, s, e, "__method__") { return T_METHOD_C }
+        return 0
+    }
+    if n == 12 {
+        if kw(data, s, e, "include_once") { return T_INCLUDE_ONCE }
+        if kw(data, s, e, "require_once") { return T_REQUIRE_ONCE }
+        if kw(data, s, e, "__function__") { return T_FUNC_C }
+        return 0
+    }
+    if n == 13 {
+        if kw(data, s, e, "__namespace__") { return T_NS_C }
+        return 0
+    }
+    if n == 15 {
+        if kw(data, s, e, "__halt_compiler") { return T_HALT_COMPILER }
+        return 0
+    }
+    0
+}
+
+/// Cast token of `data[s..e]`, or 0.
+priv fn cast_id(data: [u8], s: u64, e: u64) -> i32 {
+    let n = e - s
+    if n < 3 || n > 7 { return 0 }
+    if kw(data, s, e, "array") { return T_ARRAY_CAST }
+    if kw(data, s, e, "bool") || kw(data, s, e, "boolean") { return T_BOOL_CAST }
+    if kw(data, s, e, "double") || kw(data, s, e, "float") { return T_DOUBLE_CAST }
+    if kw(data, s, e, "int") || kw(data, s, e, "integer") { return T_INT_CAST }
+    if kw(data, s, e, "object") { return T_OBJECT_CAST }
+    if kw(data, s, e, "string") || kw(data, s, e, "binary") { return T_STRING_CAST }
+    if kw(data, s, e, "unset") { return T_UNSET_CAST }
+    if kw(data, s, e, "void") { return T_VOID_CAST }
+    0
+}
+
+/// Lexer over `t.src`; tokens go into the tree passed to `lex`.
+pub struct Lexer {
+    /// Lexer errors in the order the Go lexer reports them.
+    pub errors: Vec<ParseError>
+    // free-floating tokens collected for the next token
+    priv skipped: Vec<Token>
+    // flexible heredoc closing labels, PHP 7.3 and later
+    priv flexible: bool
+    priv p: u64
+    priv ts: u64
+    priv te: u64
+    priv state: LexState
+    // the Go `lex.cs`: ragel stores the state only on some transitions, and an
+    // unmatched `}` resumes from this possibly stale value
+    priv cs: LexState
+    // payload of `QuoteResume`: input ended right after a backslash
+    priv q_escaped: bool
+    priv stack: Vec<LexState>
+    priv top: u64
+    priv label_start: u64
+    priv label_end: u64
+    // offsets just past each line break consumed, increasing
+    priv lines: Vec<u64>
+}
+
+pub fn Lexer.new(t: Tree, version: Version) -> Lexer {
+    Lexer {
+        errors: [],
+        skipped: Vec.with_capacity<Token>(8),
+        flexible: version.at_least(7, 3),
+        p: 0,
+        ts: 0,
+        te: 0,
+        state: .Main,
+        cs: .Main,
+        q_escaped: false,
+        stack: Vec.with_capacity<LexState>(8),
+        top: 0,
+        label_start: 0,
+        label_end: 0,
+        lines: Vec.with_capacity<u64>(t.src.len() / 24 + 128),
+    }
+}
+
+/// Next token, pushed onto `t.tokens`; returns its index. Free-floating tokens collected
+/// before it go onto `t.ff`. At the end it returns a token with id 0 and no position.
+pub fn Lexer.lex(mut l: Lexer, mut t: Tree) -> u32 {
+    let r = l.run(t.src)
+    let tok = Token { has_value: true, value_start: l.ts.to_u32(), value_end: l.te.to_u32() }
+    if r != STEP_EOF {
+        tok.id = r
+        tok.has_pos = true
+        tok.pos = l.position()
+    }
+    let n = l.skipped.len()
+    if n > 0 {
+        tok.has_ff = true
+        tok.ff_start = t.ff.len().to_u32()
+        for s in l.skipped { t.ff.push(s) }
+        tok.ff_end = t.ff.len().to_u32()
+        l.skipped.clear()
+    }
+    let id = t.tokens.len().to_u32()
+    t.tokens.push(tok)
+    id
+}
+
+priv fn Lexer.run(mut l: Lexer, data: [u8]) -> i32 {
+    let n = data.len()
+    loop {
+        if l.state == .Error { return STEP_EOF }
+        if l.state != .QuoteResume {
+            if l.p == n { return STEP_EOF }
+            l.ts = l.p
+        }
+        let step: i32 = match l.state {
+            .Main => l.lex_main(data),
+            .Html => l.lex_html(data),
+            .Php => l.lex_php(data),
+            .Property => l.lex_property(data),
+            .Nowdoc => l.lex_nowdoc(data),
+            .Heredoc => l.lex_heredoc(data),
+            .Backquote => l.lex_template(data, '`', .Backquote),
+            .Template => l.lex_template(data, '"', .Template),
+            .HeredocEnd => l.lex_heredoc_end(data),
+            .StringVar => l.lex_string_var(data),
+            .StringVarIndex => l.lex_string_var_index(data),
+            .StringVarName => l.lex_string_var_name(data),
+            .HaltOpen => l.lex_halt(data, '(', .HaltClose),
+            .HaltClose => l.lex_halt(data, ')', .HaltSemicolon),
+            .HaltSemicolon => l.lex_halt(data, ';', .HaltEnd),
+            .HaltEnd => l.lex_halt_end(data),
+            .QuoteResume => l.lex_quote_resume(data),
+            .Error => STEP_FAIL,
+        }
+        if step >= 0 {
+            l.cs = l.state
+            return step
+        }
+        if step == STEP_CONTINUE {
+            l.ts = 0
+            if l.p == n { l.cs = l.state }
+        } else {
+            l.state = .Error
+        }
+    }
+}
+
+// ---- line numbers ----
+
+/// Record a line break ending at `position`; offsets not past the last one are ignored.
+@inline(always)
+priv fn Lexer.append_line(mut l: Lexer, position: u64) {
+    let n = l.lines.len()
+    if n == 0 || l.lines[n - 1] < position { l.lines.push(position) }
+}
+
+/// 1-based line of the byte at `position` (`-1` counts as the first line).
+priv fn Lexer.get_line(l: Lexer, position: i64) -> i32 {
+    if position < 0 { return 1 }
+    let pos = position.to_u64()
+    // usually one of the last few lines, so walk back first
+    let count = l.lines.len()
+    for _ in 0..8 {
+        if count == 0 || l.lines[count - 1] <= pos { return count.to_i32() + 1 }
+        count -= 1
+    }
+    let lo: u64 = 0
+    let hi = count
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if l.lines[mid] <= pos { lo = mid + 1 } else { hi = mid }
+    }
+    lo.to_i32() + 1
+}
+
+priv fn Lexer.position(l: Lexer) -> Pos {
+    Pos {
+        start_line: l.get_line(l.ts.to_i64()),
+        end_line: l.get_line(l.te.to_i64() - 1),
+        start_pos: l.ts.to_i32(),
+        end_pos: l.te.to_i32(),
+    }
+}
+
+/// The Go `new_line` action for the byte at `i`.
+@inline(always)
+priv fn Lexer.nl(mut l: Lexer, data: [u8], i: u64) {
+    let c = data[i]
+    if c == '\n' || (c == '\r' && !at_is(data, i + 1, '\n')) { l.append_line(i + 1) }
+}
+
+/// The Go `new_line` action for every line break in `data[from..to]`.
+priv fn Lexer.nl_range(mut l: Lexer, data: [u8], from: u64, to: u64) {
+    let i = from
+    while i < to {
+        i = std.bytes.find_byte2(data, i, to, '\n', '\r')
+        if i == to { return }
+        l.nl(data, i)
+        i += 1
+    }
+}
+
+// ---- errors ----
+
+@cold
+priv fn Lexer.unexpected_character(mut l: Lexer, data: [u8]) {
+    let c = data[l.te - 1]
+    let b = std.bytes.Bytes.new()
+    b.push_str("WARNING: Unexpected character in input: '")
+    if c < 128 {
+        b.push_byte(c)
+    } else {
+        // the byte as a Latin-1 char, like Rust `c as char`
+        b.push_byte(192 | (c >> 6))
+        b.push_byte(128 | (c & 63))
+    }
+    b.push_str("' (ASCII=")
+    b.push_u64(c.to_u64())
+    b.push_byte(')')
+    let msg = b.to_str() ?? ""
+    l.errors.push(ParseError { msg, has_pos: true, pos: l.position() })
+}
+
+/// `any_line` catch-all: reports the byte and goes on after it.
+@cold
+priv fn Lexer.unexpected(mut l: Lexer, data: [u8], p0: u64) -> i32 {
+    l.te = p0 + 1
+    l.p = p0 + 1
+    l.unexpected_character(data)
+    STEP_CONTINUE
+}
+
+// ---- step helpers ----
+
+@inline(always)
+priv fn Lexer.emit(mut l: Lexer, end: u64, id: i32) -> i32 {
+    l.te = end
+    l.p = end
+    id
+}
+
+@inline(always)
+priv fn Lexer.emit_char(mut l: Lexer, data: [u8], end: u64) -> i32 {
+    let c = data[l.ts]
+    l.emit(end, c.to_i32())
+}
+
+/// Adds `data[ts..end]` as a free-floating token and goes on scanning.
+priv fn Lexer.skip(mut l: Lexer, end: u64, id: i32) -> i32 {
+    l.te = end
+    l.p = end
+    let pos = l.position()
+    l.skipped.push(Token { id, has_value: true, value_start: l.ts.to_u32(), value_end: end.to_u32(), has_pos: true, pos })
+    STEP_CONTINUE
+}
+
+/// Matches nothing of the current token: the rescan starts at `ts` in `state`.
+priv fn Lexer.rescan(mut l: Lexer, state: LexState) -> i32 {
+    l.cs = state
+    l.rescan_keeping_cs(state)
+}
+
+/// `rescan` for a ragel `fgoto`, which does not store the state.
+priv fn Lexer.rescan_keeping_cs(mut l: Lexer, state: LexState) -> i32 {
+    l.te = l.ts
+    l.p = l.ts
+    l.state = state
+    STEP_CONTINUE
+}
+
+priv fn Lexer.call(mut l: Lexer, back: LexState, next: LexState) {
+    if l.top == l.stack.len() {
+        l.stack.push(back)
+    } else {
+        l.stack[l.top] = back
+    }
+    l.top += 1
+    l.state = next
+}
+
+/// Go `ret`: an unmatched closing brace keeps the state.
+priv fn Lexer.ret(mut l: Lexer, count: u64) {
+    if l.top == 0 { return }
+    if l.top >= count { l.top -= count } else { l.top = 0 }
+    l.state = l.stack[l.top]
+}
+
+/// ragel `fret`.
+priv fn Lexer.fret(mut l: Lexer) {
+    l.top -= 1
+    l.state = l.stack[l.top]
+    l.cs = l.state
+}
+
+/// End of `whitespace_line*` from `i`.
+@inline
+priv fn Lexer.scan_whitespace(mut l: Lexer, data: [u8], from: u64) -> u64 {
+    let i = from
+    let n = data.len()
+    while i < n && is_ws_line(data[i]) {
+        if is_newline(data[i]) { l.nl(data, i) }
+        i += 1
+    }
+    i
+}
+
+/// End of an optional newline at `i`.
+priv fn Lexer.scan_optional_newline(mut l: Lexer, data: [u8], i: u64) -> u64 {
+    let c = at(data, i)
+    if c == '\r' && i < data.len() {
+        l.nl(data, i)
+        if at_is(data, i + 1, '\n') {
+            l.nl(data, i + 1)
+            return i + 2
+        }
+        return i + 1
+    }
+    if c == '\n' && i < data.len() {
+        l.nl(data, i)
+        return i + 1
+    }
+    i
+}
+
+/// End of a name whose first byte is at `i`.
+@inline(always)
+priv fn scan_varname(data: [u8], from: u64) -> u64 {
+    let i = from + 1
+    let n = data.len()
+    while i < n && is_name(data[i]) { i += 1 }
+    i
+}
+
+/// End of `('\\' varname)*` from `i`.
+priv fn scan_name_tail(data: [u8], from: u64) -> u64 {
+    let i = from
+    while at_is(data, i, '\\') && is_name_first(at(data, i + 1)) { i = scan_varname(data, i + 1) }
+    i
+}
+
+/// End of `[digits]+('_'[digits]+)*` from `i`, which must hold a digit.
+priv fn scan_digits(data: [u8], from: u64, cls: u8) -> u64 {
+    let i = from
+    let n = data.len()
+    loop {
+        while i < n && is_digit(data[i], cls) { i += 1 }
+        if at_is(data, i, '_') && is_digit(at(data, i + 1), cls) {
+            i += 1
+        } else {
+            return i
+        }
+    }
+}
+
+priv fn is_escaped(data: [u8], i: u64) -> bool {
+    let k = i
+    while k > 0 && data[k - 1] == '\\' { k -= 1 }
+    (i - k) % 2 == 1
+}
+
+/// Go `isNotStringVar`, including its out-of-range trap at the last byte.
+@inline
+priv fn is_not_string_var(data: [u8], i: u64) -> bool {
+    let c = data[i]
+    if c == '$' {
+        let c1 = data[i + 1]
+        if c1 == '{' || is_name_first(c1) { return is_escaped(data, i) }
+    } else if c == '{' {
+        if data[i + 1] == '$' { return is_escaped(data, i) }
+    }
+    true
+}
+
+/// Go `isHeredocEnd`: the offset the cursor ends up at when a closing label is at `i`.
+priv fn Lexer.heredoc_end_at(l: Lexer, data: [u8], i: u64) -> u64 {
+    if !is_newline(data[i - 1]) { return NO_END }
+    let n = data.len()
+    let len = l.label_end - l.label_start
+    if l.flexible {
+        if i == n { return NO_END }
+        let j = i
+        // like Go, indentation running to the end of input traps
+        while data[j] == ' ' || data[j] == '\t' { j += 1 }
+        let end = j + len
+        if n < end { return NO_END }
+        if n > end && is_name(data[end]) { return NO_END }
+        if std.bytes.eq(data[j..end], data[l.label_start..l.label_end]) { return j }
+        return NO_END
+    }
+    let end = i + len
+    if n < end { return NO_END }
+    if n > end && data[end] != ';' && data[end] != '\r' && data[end] != '\n' { return NO_END }
+    if n > end + 1 && data[end] == ';' && !is_newline(data[end + 1]) { return NO_END }
+    if std.bytes.eq(data[i..end], data[l.label_start..l.label_end]) { return i }
+    NO_END
+}
+
+// ---- states ----
+
+priv fn Lexer.lex_main(mut l: Lexer, data: [u8]) -> i32 {
+    let p0 = l.p
+    let n = data.len()
+    if data[p0] == '#' && at_is(data, p0 + 1, '!') && p0 + 2 <= n {
+        let nl = std.bytes.find_byte2(data, p0 + 2, n, '\n', '\r')
+        if nl < n {
+            let end = l.scan_optional_newline(data, nl)
+            return l.skip(end, T_COMMENT)
+        }
+    }
+    l.rescan(.Html)
+}
+
+priv fn Lexer.lex_html(mut l: Lexer, data: [u8]) -> i32 {
+    let p0 = l.p
+    let n = data.len()
+    if data[p0] == '<' && at_is(data, p0 + 1, '?') {
+        if n > p0 + 5 && std.bytes.eq_ignore_ascii_case(data, p0 + 2, p0 + 5, "php") {
+            let c5 = data[p0 + 5]
+            if c5 == ' ' || c5 == '\t' || c5 == '\r' || c5 == '\n' {
+                let _ = l.scan_optional_newline(data, p0 + 5)
+                l.state = .Php
+                l.cs = .Php
+                return l.skip(p0 + 5, T_OPEN_TAG)
+            }
+        }
+        if at_is(data, p0 + 2, '=') {
+            l.state = .Php
+            return l.emit(p0 + 3, T_ECHO)
+        }
+        let end = p0 + 2
+        if n - end == 3 && std.bytes.eq_ignore_ascii_case(data, end, n, "php") { end += 3 }
+        l.state = .Php
+        l.cs = .Php
+        return l.skip(end, T_OPEN_TAG)
+    }
+    let i = p0
+    while i < n {
+        let c = data[i]
+        if is_newline(c) { l.nl(data, i) }
+        i += 1
+        if c == '<' && at_is(data, i, '?') { break }
+    }
+    if data[i - 1] == '<' { i -= 1 }
+    l.emit(i, T_INLINE_HTML)
+}
+
+priv fn Lexer.lex_php(mut l: Lexer, data: [u8]) -> i32 {
+    let p0 = l.p
+    let c = data[p0]
+    let c1 = at(data, p0 + 1)
+    let c2 = at(data, p0 + 2)
+    if is_ws_line(c) {
+        let end = l.scan_whitespace(data, p0)
+        return l.skip(end, T_WHITESPACE)
+    }
+    if is_name_first(c) {
+        if (c == 'b' || c == 'B') && (c1 == '"' || (c1 == '<' && c2 == '<')) {
+            return l.lex_binary_string(data, p0, c1)
+        }
+        return l.lex_identifier(data, p0)
+    }
+    if c >= '0' && c <= '9' { return l.lex_number(data, p0) }
+    match c {
+        '?' => {
+            if c1 == '>' {
+                let end = l.scan_optional_newline(data, p0 + 2)
+                l.state = .Html
+                return l.emit(end, 59)
+            }
+            if c1 == '?' {
+                if c2 == '=' { return l.emit(p0 + 3, T_COALESCE_EQUAL) }
+                return l.emit(p0 + 2, T_COALESCE)
+            }
+            if c1 == '-' && c2 == '>' {
+                l.state = .Property
+                return l.emit(p0 + 3, T_NULLSAFE_OBJECT_OPERATOR)
+            }
+            l.emit_char(data, p0 + 1)
+        }
+        ';' => {
+            let i = l.scan_whitespace(data, p0 + 1)
+            if at_is(data, i, '?') && at_is(data, i + 1, '>') {
+                let end = l.scan_optional_newline(data, i + 2)
+                l.state = .Html
+                return l.emit(end, 59)
+            }
+            l.emit_char(data, p0 + 1)
+        }
+        '.' => {
+            if c1 >= '0' && c1 <= '9' { return l.lex_number(data, p0) }
+            if c1 == '.' && c2 == '.' { return l.emit(p0 + 3, T_ELLIPSIS) }
+            if c1 == '=' { return l.emit(p0 + 2, T_CONCAT_EQUAL) }
+            l.emit_char(data, p0 + 1)
+        }
+        '\\' => {
+            if is_name_first(c1) {
+                let end = scan_name_tail(data, p0)
+                return l.emit(end, T_NAME_FULLY_QUALIFIED)
+            }
+            l.emit(p0 + 1, T_NS_SEPARATOR)
+        }
+        '$' => {
+            if is_name_first(c1) {
+                let end = scan_varname(data, p0 + 1)
+                return l.emit(end, T_VARIABLE)
+            }
+            l.emit_char(data, p0 + 1)
+        }
+        '#' => {
+            if c1 == '[' { return l.emit(p0 + 2, T_ATTRIBUTE) }
+            if p0 + 1 >= data.len() { return l.skip(p0 + 1, T_COMMENT) }
+            l.line_comment(data, p0 + 2)
+        }
+        '/' => {
+            if c1 == '/' { return l.line_comment(data, p0 + 2) }
+            if c1 == '*' {
+                let end = l.block_comment_end(data, p0 + 2)
+                if end != NO_END { return l.block_comment(data, end) }
+                return l.emit_char(data, p0 + 1)
+            }
+            if c1 == '=' { return l.emit(p0 + 2, T_DIV_EQUAL) }
+            l.emit_char(data, p0 + 1)
+        }
+        '*' => {
+            if c1 == '*' {
+                if c2 == '=' { return l.emit(p0 + 3, T_POW_EQUAL) }
+                return l.emit(p0 + 2, T_POW)
+            }
+            if c1 == '=' { return l.emit(p0 + 2, T_MUL_EQUAL) }
+            l.emit_char(data, p0 + 1)
+        }
+        '<' => {
+            if c1 == '<' {
+                if c2 == '<' {
+                    let step = l.heredoc_start(data, p0)
+                    if step != STEP_NONE { return step }
+                }
+                if c2 == '=' { return l.emit(p0 + 3, T_SL_EQUAL) }
+                return l.emit(p0 + 2, T_SL)
+            }
+            if c1 == '=' {
+                if c2 == '>' { return l.emit(p0 + 3, T_SPACESHIP) }
+                return l.emit(p0 + 2, T_IS_SMALLER_OR_EQUAL)
+            }
+            if c1 == '>' { return l.emit(p0 + 2, T_IS_NOT_EQUAL) }
+            l.emit_char(data, p0 + 1)
+        }
+        '>' => {
+            if c1 == '>' {
+                if c2 == '=' { return l.emit(p0 + 3, T_SR_EQUAL) }
+                return l.emit(p0 + 2, T_SR)
+            }
+            if c1 == '=' { return l.emit(p0 + 2, T_IS_GREATER_OR_EQUAL) }
+            l.emit_char(data, p0 + 1)
+        }
+        '=' => {
+            if c1 == '=' {
+                if c2 == '=' { return l.emit(p0 + 3, T_IS_IDENTICAL) }
+                return l.emit(p0 + 2, T_IS_EQUAL)
+            }
+            if c1 == '>' { return l.emit(p0 + 2, T_DOUBLE_ARROW) }
+            l.emit_char(data, p0 + 1)
+        }
+        '!' => {
+            if c1 == '=' {
+                if c2 == '=' { return l.emit(p0 + 3, T_IS_NOT_IDENTICAL) }
+                return l.emit(p0 + 2, T_IS_NOT_EQUAL)
+            }
+            l.emit_char(data, p0 + 1)
+        }
+        '&' => {
+            if c1 == '&' { return l.emit(p0 + 2, T_BOOLEAN_AND) }
+            if c1 == '=' { return l.emit(p0 + 2, T_AND_EQUAL) }
+            l.emit_char(data, p0 + 1)
+        }
+        '|' => {
+            if c1 == '|' { return l.emit(p0 + 2, T_BOOLEAN_OR) }
+            if c1 == '=' { return l.emit(p0 + 2, T_OR_EQUAL) }
+            if c1 == '>' { return l.emit(p0 + 2, T_PIPE) }
+            l.emit_char(data, p0 + 1)
+        }
+        '+' => {
+            if c1 == '+' { return l.emit(p0 + 2, T_INC) }
+            if c1 == '=' { return l.emit(p0 + 2, T_PLUS_EQUAL) }
+            l.emit_char(data, p0 + 1)
+        }
+        '-' => {
+            if c1 == '-' { return l.emit(p0 + 2, T_DEC) }
+            if c1 == '=' { return l.emit(p0 + 2, T_MINUS_EQUAL) }
+            if c1 == '>' {
+                l.state = .Property
+                return l.emit(p0 + 2, T_OBJECT_OPERATOR)
+            }
+            l.emit_char(data, p0 + 1)
+        }
+        '^' => {
+            if c1 == '=' { return l.emit(p0 + 2, T_XOR_EQUAL) }
+            l.emit_char(data, p0 + 1)
+        }
+        '%' => {
+            if c1 == '=' { return l.emit(p0 + 2, T_MOD_EQUAL) }
+            l.emit_char(data, p0 + 1)
+        }
+        ':' => {
+            if c1 == ':' { return l.emit(p0 + 2, T_PAAMAYIM_NEKUDOTAYIM) }
+            l.emit_char(data, p0 + 1)
+        }
+        '(' => {
+            let (end, id) = scan_cast(data, p0)
+            if id != 0 { return l.emit(end, id) }
+            l.emit_char(data, p0 + 1)
+        }
+        ',' | '[' | ']' | ')' | '~' | '@' => l.emit_char(data, p0 + 1),
+        '{' => {
+            l.call(.Php, .Php)
+            l.emit(p0 + 1, 123)
+        }
+        '}' => {
+            if l.top == 0 {
+                // Go leaves `cs` alone, so the next call resumes wherever it last pointed
+                l.state = l.cs
+            } else {
+                l.ret(1)
+            }
+            l.emit(p0 + 1, 125)
+        }
+        '\'' => {
+            let end = l.scan_single_quoted(data, p0 + 1)
+            if end < NO_END_ESCAPED { return l.emit(end, T_CONSTANT_ENCAPSED_STRING) }
+            // ragel stored the string state it was in at the end of input
+            l.cs = .QuoteResume
+            l.q_escaped = end == NO_END_ESCAPED
+            l.unexpected(data, p0)
+        }
+        '"' => {
+            let end = l.scan_constant_string(data, p0)
+            if end != NO_END { return l.emit(end, T_CONSTANT_ENCAPSED_STRING) }
+            l.state = .Template
+            l.emit(p0 + 1, 34)
+        }
+        '`' => {
+            l.state = .Backquote
+            l.emit(p0 + 1, 96)
+        }
+        _ => l.unexpected(data, p0),
+    }
+}
+
+/// `b"..."` or `b<<<` at `p0`.
+priv fn Lexer.lex_binary_string(mut l: Lexer, data: [u8], p0: u64, c1: u8) -> i32 {
+    if c1 == '"' {
+        let end = l.scan_constant_string(data, p0 + 1)
+        if end != NO_END { return l.emit(end, T_CONSTANT_ENCAPSED_STRING) }
+        return l.emit(p0 + 1, T_STRING)
+    }
+    let step = l.heredoc_start(data, p0 + 1)
+    if step != STEP_NONE { return step }
+    l.emit(p0 + 1, T_STRING)
+}
+
+priv fn Lexer.lex_identifier(mut l: Lexer, data: [u8], p0: u64) -> i32 {
+    let end = scan_varname(data, p0)
+    let name_end = scan_name_tail(data, end)
+    if name_end > end {
+        let id = if kw(data, p0, end, "namespace") { T_NAME_RELATIVE } else { T_NAME_QUALIFIED }
+        return l.emit(name_end, id)
+    }
+    let id = keyword(data, p0, end)
+    if id == 0 { return l.emit(end, T_STRING) }
+    if id == T_PRIVATE || id == T_PUBLIC || id == T_PROTECTED {
+        if starts_ci(data, end, "(set)") {
+            let set_id = if id == T_PRIVATE { T_PRIVATE_SET } else if id == T_PUBLIC { T_PUBLIC_SET } else { T_PROTECTED_SET }
+            return l.emit(end + 5, set_id)
+        }
+        return l.emit(end, id)
+    }
+    if id == T_YIELD {
+        let i = l.scan_whitespace(data, end)
+        if i > end && starts_ci(data, i, "from") { return l.emit(i + 4, T_YIELD_FROM) }
+        return l.emit(end, id)
+    }
+    if id == T_HALT_COMPILER { l.state = .HaltOpen }
+    l.emit(end, id)
+}
+
+priv fn Lexer.lex_number(mut l: Lexer, data: [u8], p0: u64) -> i32 {
+    let c0 = data[p0]
+    if c0 == '0' {
+        let c1 = at(data, p0 + 1)
+        let cls: u8 = 0
+        let base: u64 = 0
+        if c1 == 'x' {
+            cls = D_HEX
+            base = 16
+        } else if c1 == 'b' {
+            cls = D_BIN
+            base = 2
+        } else if c1 == 'o' || c1 == 'O' {
+            cls = D_OCT
+            base = 8
+        }
+        if cls != 0 && is_digit(at(data, p0 + 2), cls) {
+            let end = scan_digits(data, p0 + 2, cls)
+            return l.emit_int(data, p0 + 2, end, base)
+        }
+    }
+    let has_int = is_digit(c0, D_DEC)
+    let int_end = if has_int { scan_digits(data, p0, D_DEC) } else { p0 }
+    let dnum_end = NO_END
+    if at_is(data, int_end, '.') {
+        if is_digit(at(data, int_end + 1), D_DEC) {
+            dnum_end = scan_digits(data, int_end + 1, D_DEC)
+        } else if has_int {
+            dnum_end = int_end + 1
+        }
+    }
+    let mantissa_end = if dnum_end != NO_END { dnum_end } else { int_end }
+    let e = at(data, mantissa_end)
+    if e == 'e' || e == 'E' {
+        let i = mantissa_end + 1
+        let sign = at(data, i)
+        if sign == '+' || sign == '-' { i += 1 }
+        if is_digit(at(data, i), D_DEC) {
+            let end = scan_digits(data, i, D_DEC)
+            return l.emit(end, T_DNUMBER)
+        }
+    }
+    if dnum_end != NO_END { return l.emit(dnum_end, T_DNUMBER) }
+    let base: u64 = if c0 == '0' { 8 } else { 10 }
+    l.emit_int(data, p0, mantissa_end, base)
+}
+
+/// An integer literal is `T_DNUMBER` when Go cannot parse it into an int64.
+priv fn Lexer.emit_int(mut l: Lexer, data: [u8], digits_start: u64, end: u64, base: u64) -> i32 {
+    let id = if fits_int(data, digits_start, end, base) { T_LNUMBER } else { T_DNUMBER }
+    l.emit(end, id)
+}
+
+/// `(` whitespace* type whitespace* `)`: its end and token, token 0 when it does not match.
+priv fn scan_cast(data: [u8], p0: u64) -> (u64, i32) {
+    let n = data.len()
+    let i = p0 + 1
+    while i < n && is_ws(data[i]) { i += 1 }
+    let word_start = i
+    while i < n && is_alpha(data[i]) { i += 1 }
+    let id = cast_id(data, word_start, i)
+    if id == 0 { return (0, 0) }
+    while i < n && is_ws(data[i]) { i += 1 }
+    if at_is(data, i, ')') { return (i + 1, id) }
+    (0, 0)
+}
+
+/// End of a single or double quoted string without variables starting at `i`, or `NO_END`.
+priv fn Lexer.scan_constant_string(mut l: Lexer, data: [u8], i: u64) -> u64 {
+    if data[i] == '\'' {
+        let end = l.scan_single_quoted(data, i + 1)
+        if end >= NO_END_ESCAPED { return NO_END }
+        return end
+    }
+    let n = data.len()
+    let j = i + 1
+    // 0 plain, 1 after `{`, 2 after `$`
+    let state: u8 = 0
+    loop {
+        if j >= n { return NO_END }
+        let c = data[j]
+        if c == '"' { return j + 1 }
+        if c == '\\' {
+            j += 1
+            if j >= n { return NO_END }
+            if is_newline(data[j]) { l.nl(data, j) }
+            state = 0
+        } else if c == '\r' || c == '\n' {
+            l.nl(data, j)
+            state = 0
+        } else if c == '$' {
+            if state == 1 { return NO_END }
+            state = 2
+        } else if c == '{' {
+            if state == 2 { return NO_END }
+            state = if state == 1 { 0 } else { 1 }
+        } else {
+            if state == 2 && is_name_first(c) { return NO_END }
+            state = 0
+        }
+        j += 1
+    }
+}
+
+/// End of a single quoted string body from `start`; `NO_END` when input ends,
+/// `NO_END_ESCAPED` when it ends right after a backslash.
+priv fn Lexer.scan_single_quoted(mut l: Lexer, data: [u8], start: u64) -> u64 {
+    let n = data.len()
+    let i = start
+    let result = NO_END
+    loop {
+        let k = std.bytes.find_byte2(data, i, n, '\\', '\'')
+        if k == n { break }
+        if data[k] == '\'' {
+            result = k + 1
+            break
+        }
+        // a backslash escapes the next byte
+        if k + 1 >= n {
+            result = NO_END_ESCAPED
+            break
+        }
+        i = k + 2
+    }
+    let to = if result < NO_END_ESCAPED { result } else { n }
+    l.nl_range(data, start, to)
+    result
+}
+
+/// Resumes the string body after a stale `cs`: a closing quote ends a string token
+/// starting at the stale `ts`, otherwise the byte before `te` is reported.
+priv fn Lexer.lex_quote_resume(mut l: Lexer, data: [u8]) -> i32 {
+    let i = l.p
+    let n = data.len()
+    let escaped = l.q_escaped
+    while i < n {
+        let c = data[i]
+        if is_newline(c) { l.nl(data, i) }
+        if escaped {
+            escaped = false
+        } else if c == '\\' {
+            escaped = true
+        } else if c == '\'' {
+            l.state = .Php
+            return l.emit(i + 1, T_CONSTANT_ENCAPSED_STRING)
+        }
+        i += 1
+    }
+    l.cs = .QuoteResume
+    l.q_escaped = escaped
+    l.state = .Php
+    l.p = l.te
+    l.unexpected_character(data)
+    STEP_CONTINUE
+}
+
+/// `<<<` [ \t]* label newline at `i`; `STEP_NONE` when it does not match.
+priv fn Lexer.heredoc_start(mut l: Lexer, data: [u8], i: u64) -> i32 {
+    let n = data.len()
+    if !(at_is(data, i, '<') && at_is(data, i + 1, '<') && at_is(data, i + 2, '<')) { return STEP_NONE }
+    let j = i + 3
+    while j < n && (data[j] == ' ' || data[j] == '\t') { j += 1 }
+    if j >= n { return STEP_NONE }
+    let quote: u8 = 0
+    if data[j] == '\'' || data[j] == '"' {
+        quote = data[j]
+        j += 1
+    }
+    if !(j < n && is_name_first(data[j])) { return STEP_NONE }
+    let label_start = j
+    j = scan_varname(data, j)
+    let label_end = j
+    if quote != 0 {
+        if !at_is(data, j, quote) { return STEP_NONE }
+        j += 1
+    }
+    if !(j < n && is_newline(data[j])) { return STEP_NONE }
+    let end = l.scan_optional_newline(data, j)
+
+    l.label_start = label_start
+    l.label_end = label_end
+    l.te = end
+    l.p = end
+    let cursor = l.heredoc_end_at(data, end)
+    if cursor != NO_END {
+        l.state = .HeredocEnd
+        if l.flexible {
+            // the Go check moves the cursor to the label, then steps past its first byte
+            l.p = cursor + 1
+        }
+    } else if data[label_start - 1] == '\'' {
+        l.state = .Nowdoc
+    } else {
+        l.state = .Heredoc
+    }
+    T_START_HEREDOC
+}
+
+/// `line_comment` body from `i` up to a newline or `?>`.
+priv fn Lexer.line_comment(mut l: Lexer, data: [u8], from: u64) -> i32 {
+    let n = data.len()
+    let i = from
+    // ends after the first line break, or before a closing tag
+    loop {
+        if i >= n {
+            i = n
+            break
+        }
+        let k = std.bytes.find_byte3(data, i, n, '\n', '\r', '?')
+        if k == n {
+            i = n
+            break
+        }
+        i = k
+        if data[i] == '?' {
+            if at_is(data, i + 1, '>') { break }
+            i += 1
+            continue
+        }
+        l.nl(data, i)
+        if data[i] == '\r' && at_is(data, i + 1, '\n') {
+            i += 1
+            l.nl(data, i)
+        }
+        i += 1
+        break
+    }
+    if i >= l.ts + 2 && data[i - 2] == '?' && data[i - 1] == '>' { i -= 2 }
+    l.skip(i, T_COMMENT)
+}
+
+/// End of a block comment whose body starts at `i`, or `NO_END` when it is not closed.
+priv fn Lexer.block_comment_end(mut l: Lexer, data: [u8], i: u64) -> u64 {
+    let n = data.len()
+    let k = std.bytes.find(data, i, n, b"*/")
+    if k + 2 > n {
+        l.nl_range(data, i, n)
+        return NO_END
+    }
+    l.nl_range(data, i, k + 2)
+    k + 2
+}
+
+priv fn Lexer.block_comment(mut l: Lexer, data: [u8], end: u64) -> i32 {
+    let ts = l.ts
+    let doc = end - ts > 4 && at_is(data, ts + 2, '*')
+    l.skip(end, if doc { T_DOC_COMMENT } else { T_COMMENT })
+}
+
+priv fn Lexer.lex_property(mut l: Lexer, data: [u8]) -> i32 {
+    let p0 = l.p
+    let c = data[p0]
+    if is_ws_line(c) {
+        let end = l.scan_whitespace(data, p0)
+        return l.skip(end, T_WHITESPACE)
+    }
+    if c == '-' && at_is(data, p0 + 1, '>') { return l.emit(p0 + 2, T_OBJECT_OPERATOR) }
+    if c == '?' && at_is(data, p0 + 1, '-') && at_is(data, p0 + 2, '>') {
+        return l.emit(p0 + 3, T_NULLSAFE_OBJECT_OPERATOR)
+    }
+    if is_name_first(c) {
+        let end = scan_varname(data, p0)
+        l.state = .Php
+        return l.emit(end, T_STRING)
+    }
+    l.rescan_keeping_cs(.Php)
+}
+
+priv fn Lexer.lex_nowdoc(mut l: Lexer, data: [u8]) -> i32 {
+    let n = data.len()
+    let i = l.p
+    let end = n
+    loop {
+        if i == n {
+            end = i
+            break
+        }
+        let cursor = l.heredoc_end_at(data, i)
+        if cursor != NO_END {
+            end = cursor
+            break
+        }
+        if is_newline(data[i]) { l.nl(data, i) }
+        i += 1
+    }
+    if i == l.p { return STEP_FAIL }
+    l.state = .HeredocEnd
+    l.emit(end, T_ENCAPSED_AND_WHITESPACE)
+}
+
+priv fn Lexer.lex_heredoc(mut l: Lexer, data: [u8]) -> i32 {
+    let n = data.len()
+    let p0 = l.p
+    let i = p0
+    let end = n
+    loop {
+        if i == n {
+            end = i
+            break
+        }
+        let cursor = l.heredoc_end_at(data, i)
+        if cursor != NO_END {
+            end = cursor
+            break
+        }
+        if !is_not_string_var(data, i) {
+            end = i
+            break
+        }
+        if is_newline(data[i]) { l.nl(data, i) }
+        i += 1
+    }
+    let text_len = i - p0
+    let c = data[p0]
+    let c1 = at(data, p0 + 1)
+    let has_c1 = p0 + 1 < n
+    let fixed_len: u64 = 0
+    if has_c1 && ((c == '{' && c1 == '$') || (c == '$' && c1 == '{')) {
+        fixed_len = 2
+    } else if c == '$' {
+        fixed_len = 1
+    }
+    if text_len > fixed_len {
+        if n > end && data[end] != '$' && data[end] != '{' { l.state = .HeredocEnd }
+        return l.emit(end, T_ENCAPSED_AND_WHITESPACE)
+    }
+    if has_c1 && c == '{' && c1 == '$' {
+        l.call(.Heredoc, .Php)
+        return l.emit(p0 + 1, T_CURLY_OPEN)
+    }
+    if has_c1 && c == '$' && c1 == '{' {
+        l.call(.Heredoc, .StringVarName)
+        return l.emit(p0 + 2, T_DOLLAR_OPEN_CURLY_BRACES)
+    }
+    if c == '$' {
+        l.call(.Heredoc, .StringVar)
+        l.te = p0
+        return STEP_CONTINUE
+    }
+    STEP_FAIL
+}
+
+/// Double quoted (`quote` = `"`) or backquoted string body.
+priv fn Lexer.lex_template(mut l: Lexer, data: [u8], quote: u8, state: LexState) -> i32 {
+    let n = data.len()
+    let p0 = l.p
+    let i = p0
+    while i < n {
+        let c = data[i]
+        if c == quote && !is_escaped(data, i) { break }
+        if (c == '$' || c == '{') && !is_not_string_var(data, i) { break }
+        if is_newline(c) { l.nl(data, i) }
+        i += 1
+    }
+    let text_len = i - p0
+    let c = data[p0]
+    let c1 = at(data, p0 + 1)
+    let has_c1 = p0 + 1 < n
+    let fixed_len: u64 = 0
+    if has_c1 && ((c == '{' && c1 == '$') || (c == '$' && c1 == '{')) {
+        fixed_len = 2
+    } else if has_c1 && c == '$' && is_name_first(c1) {
+        fixed_len = 2
+    } else if c == quote {
+        fixed_len = 1
+    }
+    if text_len > fixed_len { return l.emit(i, T_ENCAPSED_AND_WHITESPACE) }
+    if has_c1 && c == '{' && c1 == '$' {
+        l.call(state, .Php)
+        return l.emit(p0 + 1, T_CURLY_OPEN)
+    }
+    if has_c1 && c == '$' && c1 == '{' {
+        l.call(state, .StringVarName)
+        return l.emit(p0 + 2, T_DOLLAR_OPEN_CURLY_BRACES)
+    }
+    if has_c1 && c == '$' && is_name_first(c1) {
+        l.call(state, .StringVar)
+        l.te = p0
+        return STEP_CONTINUE
+    }
+    if c == quote {
+        l.state = .Php
+        return l.emit(p0 + 1, quote.to_i32())
+    }
+    STEP_FAIL
+}
+
+priv fn Lexer.lex_heredoc_end(mut l: Lexer, data: [u8]) -> i32 {
+    let p0 = l.p
+    if !is_name_first(data[p0]) { return STEP_FAIL }
+    let end = scan_varname(data, p0)
+    l.state = .Php
+    l.emit(end, T_END_HEREDOC)
+}
+
+priv fn Lexer.lex_string_var(mut l: Lexer, data: [u8]) -> i32 {
+    let p0 = l.p
+    let c = data[p0]
+    if c == '$' && is_name_first(at(data, p0 + 1)) {
+        let end = scan_varname(data, p0 + 1)
+        return l.emit(end, T_VARIABLE)
+    }
+    if c == '-' && at_is(data, p0 + 1, '>') && is_name_first(at(data, p0 + 2)) {
+        return l.emit(p0 + 2, T_OBJECT_OPERATOR)
+    }
+    if c == '?' && at_is(data, p0 + 1, '-') && at_is(data, p0 + 2, '>') && is_name_first(at(data, p0 + 3)) {
+        return l.emit(p0 + 3, T_NULLSAFE_OBJECT_OPERATOR)
+    }
+    if is_name_first(c) {
+        let end = scan_varname(data, p0)
+        l.ret(1)
+        return l.emit(end, T_STRING)
+    }
+    if c == '[' {
+        l.call(.StringVar, .StringVarIndex)
+        return l.emit(p0 + 1, 91)
+    }
+    l.te = p0
+    l.fret()
+    STEP_CONTINUE
+}
+
+priv fn Lexer.lex_string_var_index(mut l: Lexer, data: [u8]) -> i32 {
+    let p0 = l.p
+    let c = data[p0]
+    if c >= '0' && c <= '9' {
+        let c1 = at(data, p0 + 1)
+        let cls: u8 = 0
+        if c == '0' && c1 == 'x' {
+            cls = D_HEX
+        } else if c == '0' && c1 == 'b' {
+            cls = D_BIN
+        }
+        let end = if cls != 0 && is_digit(at(data, p0 + 2), cls) { scan_digits(data, p0 + 2, cls) } else { scan_digits(data, p0, D_DEC) }
+        return l.emit(end, T_NUM_STRING)
+    }
+    if c == '$' && is_name_first(at(data, p0 + 1)) {
+        let end = scan_varname(data, p0 + 1)
+        return l.emit(end, T_VARIABLE)
+    }
+    if is_name_first(c) {
+        let end = scan_varname(data, p0)
+        return l.emit(end, T_STRING)
+    }
+    match c {
+        ' ' | '\t' | 11 | 12 | '\r' | '\n' | '\\' | '\'' | '#' => {
+            let end = if is_newline(c) { l.scan_optional_newline(data, p0) } else { p0 + 1 }
+            l.ret(2)
+            l.emit(end, T_ENCAPSED_AND_WHITESPACE)
+        }
+        ']' => {
+            l.ret(2)
+            l.emit(p0 + 1, 93)
+        }
+        ';' | ':' | ',' | '.' | '[' | '(' | ')' | '|' | '/' | '^' | '&' | '+' | '-' | '*' | '=' | '%' | '!' | '~' | '$' | '<' | '>' | '?' | '@' => l.emit_char(data, p0 + 1),
+        _ => l.unexpected(data, p0),
+    }
+}
+
+priv fn Lexer.lex_string_var_name(mut l: Lexer, data: [u8]) -> i32 {
+    let p0 = l.p
+    if is_name_first(data[p0]) {
+        let end = scan_varname(data, p0)
+        let c = at(data, end)
+        if c == '[' || c == '}' {
+            l.state = .Php
+            return l.emit(end, T_STRING_VARNAME)
+        }
+    }
+    l.rescan(.Php)
+}
+
+/// The states after `__halt_compiler` that expect `target`, skipping trivia.
+priv fn Lexer.lex_halt(mut l: Lexer, data: [u8], target: u8, next: LexState) -> i32 {
+    let p0 = l.p
+    let c = data[p0]
+    let has_c1 = p0 + 1 < data.len()
+    let c1 = at(data, p0 + 1)
+    if is_ws_line(c) {
+        let end = l.scan_whitespace(data, p0)
+        return l.skip(end, T_WHITESPACE)
+    }
+    if has_c1 {
+        if c == '/' && c1 == '/' { return l.line_comment(data, p0 + 2) }
+        if c == '#' && c1 != '[' { return l.line_comment(data, p0 + 2) }
+        if c == '/' && c1 == '*' {
+            let end = l.block_comment_end(data, p0 + 2)
+            if end != NO_END { return l.block_comment(data, end) }
+        }
+    }
+    if c == target {
+        l.state = next
+        return l.emit(p0 + 1, c.to_i32())
+    }
+    l.rescan(.Php)
+}
+
+priv fn Lexer.lex_halt_end(mut l: Lexer, data: [u8]) -> i32 {
+    let n = data.len()
+    l.nl_range(data, l.p, n)
+    l.skip(n, T_HALT_COMPILER)
+}
