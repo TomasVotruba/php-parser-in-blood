@@ -1,0 +1,5 @@
+Package {
+    name: "php_parser"
+    version: "0.1.0"
+    entry: "php_parser.main"
+}

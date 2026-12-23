@@ -1,0 +1,1 @@
+<?php $value = $row->enum;

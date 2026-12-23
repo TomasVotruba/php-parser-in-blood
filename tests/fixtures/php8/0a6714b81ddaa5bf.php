@@ -1,0 +1,1 @@
+<?php function boot(string $name, #[Autowire] array $servers) {}

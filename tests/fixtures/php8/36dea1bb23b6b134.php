@@ -1,0 +1,1 @@
+<?php f($isSet ? $a : $b);

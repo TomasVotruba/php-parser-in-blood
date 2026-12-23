@@ -1,0 +1,1 @@
+<? function foo(array $a, callable $b) {return $a;}

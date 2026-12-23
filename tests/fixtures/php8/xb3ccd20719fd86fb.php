@@ -1,0 +1,1 @@
+<?php Mailer::send(&$message);

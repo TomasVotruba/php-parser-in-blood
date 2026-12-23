@@ -1,0 +1,703 @@
+&ast.Root{
+	Position: &position.Position{
+		StartLine: 3,
+		EndLine:   21,
+		StartPos:  19,
+		EndPos:    350,
+	},
+	Stmts: []ast.Vertex{
+		&ast.StmtExpression{
+			Position: &position.Position{
+				StartLine: 3,
+				EndLine:   3,
+				StartPos:  19,
+				EndPos:    40,
+			},
+			Expr: &ast.ScalarLnumber{
+				Position: &position.Position{
+					StartLine: 3,
+					EndLine:   3,
+					StartPos:  19,
+					EndPos:    38,
+				},
+				NumberTkn: &token.Token{
+					ID: token.T_LNUMBER,
+					Value: []byte("1234567890123456789"),
+					Position: &position.Position{
+						StartLine: 3,
+						EndLine:   3,
+						StartPos:  19,
+						EndPos:    38,
+					},
+					FreeFloating: []*token.Token{
+						{
+							ID: token.T_OPEN_TAG,
+							Value: []byte("<?php"),
+							Position: &position.Position{
+								StartLine: 1,
+								EndLine:   1,
+								StartPos:  0,
+								EndPos:    5,
+							},
+						},
+						{
+							ID: token.T_WHITESPACE,
+							Value: []byte("\n\t"),
+							Position: &position.Position{
+								StartLine: 1,
+								EndLine:   2,
+								StartPos:  5,
+								EndPos:    7,
+							},
+						},
+						{
+							ID: token.T_COMMENT,
+							Value: []byte("// LNumber\n"),
+							Position: &position.Position{
+								StartLine: 2,
+								EndLine:   2,
+								StartPos:  7,
+								EndPos:    18,
+							},
+						},
+						{
+							ID: token.T_WHITESPACE,
+							Value: []byte("\t"),
+							Position: &position.Position{
+								StartLine: 3,
+								EndLine:   3,
+								StartPos:  18,
+								EndPos:    19,
+							},
+						},
+					},
+				},
+				Value: []byte("1234567890123456789"),
+			},
+			SemiColonTkn: &token.Token{
+				ID: token.ID(59),
+				Value: []byte(";"),
+				Position: &position.Position{
+					StartLine: 3,
+					EndLine:   3,
+					StartPos:  39,
+					EndPos:    40,
+				},
+				FreeFloating: []*token.Token{
+					{
+						ID: token.T_WHITESPACE,
+						Value: []byte(" "),
+						Position: &position.Position{
+							StartLine: 3,
+							EndLine:   3,
+							StartPos:  38,
+							EndPos:    39,
+						},
+					},
+				},
+			},
+		},
+		&ast.StmtExpression{
+			Position: &position.Position{
+				StartLine: 6,
+				EndLine:   6,
+				StartPos:  55,
+				EndPos:    77,
+			},
+			Expr: &ast.ScalarDnumber{
+				Position: &position.Position{
+					StartLine: 6,
+					EndLine:   6,
+					StartPos:  55,
+					EndPos:    75,
+				},
+				NumberTkn: &token.Token{
+					ID: token.T_DNUMBER,
+					Value: []byte("12345678901234567890"),
+					Position: &position.Position{
+						StartLine: 6,
+						EndLine:   6,
+						StartPos:  55,
+						EndPos:    75,
+					},
+					FreeFloating: []*token.Token{
+						{
+							ID: token.T_WHITESPACE,
+							Value: []byte("\n\n\t"),
+							Position: &position.Position{
+								StartLine: 3,
+								EndLine:   5,
+								StartPos:  40,
+								EndPos:    43,
+							},
+						},
+						{
+							ID: token.T_COMMENT,
+							Value: []byte("// DNumber\n"),
+							Position: &position.Position{
+								StartLine: 5,
+								EndLine:   5,
+								StartPos:  43,
+								EndPos:    54,
+							},
+						},
+						{
+							ID: token.T_WHITESPACE,
+							Value: []byte("\t"),
+							Position: &position.Position{
+								StartLine: 6,
+								EndLine:   6,
+								StartPos:  54,
+								EndPos:    55,
+							},
+						},
+					},
+				},
+				Value: []byte("12345678901234567890"),
+			},
+			SemiColonTkn: &token.Token{
+				ID: token.ID(59),
+				Value: []byte(";"),
+				Position: &position.Position{
+					StartLine: 6,
+					EndLine:   6,
+					StartPos:  76,
+					EndPos:    77,
+				},
+				FreeFloating: []*token.Token{
+					{
+						ID: token.T_WHITESPACE,
+						Value: []byte(" "),
+						Position: &position.Position{
+							StartLine: 6,
+							EndLine:   6,
+							StartPos:  75,
+							EndPos:    76,
+						},
+					},
+				},
+			},
+		},
+		&ast.StmtExpression{
+			Position: &position.Position{
+				StartLine: 7,
+				EndLine:   7,
+				StartPos:  79,
+				EndPos:    83,
+			},
+			Expr: &ast.ScalarDnumber{
+				Position: &position.Position{
+					StartLine: 7,
+					EndLine:   7,
+					StartPos:  79,
+					EndPos:    81,
+				},
+				NumberTkn: &token.Token{
+					ID: token.T_DNUMBER,
+					Value: []byte("0."),
+					Position: &position.Position{
+						StartLine: 7,
+						EndLine:   7,
+						StartPos:  79,
+						EndPos:    81,
+					},
+					FreeFloating: []*token.Token{
+						{
+							ID: token.T_WHITESPACE,
+							Value: []byte("\n\t"),
+							Position: &position.Position{
+								StartLine: 6,
+								EndLine:   7,
+								StartPos:  77,
+								EndPos:    79,
+							},
+						},
+					},
+				},
+				Value: []byte("0."),
+			},
+			SemiColonTkn: &token.Token{
+				ID: token.ID(59),
+				Value: []byte(";"),
+				Position: &position.Position{
+					StartLine: 7,
+					EndLine:   7,
+					StartPos:  82,
+					EndPos:    83,
+				},
+				FreeFloating: []*token.Token{
+					{
+						ID: token.T_WHITESPACE,
+						Value: []byte(" "),
+						Position: &position.Position{
+							StartLine: 7,
+							EndLine:   7,
+							StartPos:  81,
+							EndPos:    82,
+						},
+					},
+				},
+			},
+		},
+		&ast.StmtExpression{
+			Position: &position.Position{
+				StartLine: 8,
+				EndLine:   8,
+				StartPos:  85,
+				EndPos:    89,
+			},
+			Expr: &ast.ScalarDnumber{
+				Position: &position.Position{
+					StartLine: 8,
+					EndLine:   8,
+					StartPos:  85,
+					EndPos:    87,
+				},
+				NumberTkn: &token.Token{
+					ID: token.T_DNUMBER,
+					Value: []byte(".2"),
+					Position: &position.Position{
+						StartLine: 8,
+						EndLine:   8,
+						StartPos:  85,
+						EndPos:    87,
+					},
+					FreeFloating: []*token.Token{
+						{
+							ID: token.T_WHITESPACE,
+							Value: []byte("\n\t"),
+							Position: &position.Position{
+								StartLine: 7,
+								EndLine:   8,
+								StartPos:  83,
+								EndPos:    85,
+							},
+						},
+					},
+				},
+				Value: []byte(".2"),
+			},
+			SemiColonTkn: &token.Token{
+				ID: token.ID(59),
+				Value: []byte(";"),
+				Position: &position.Position{
+					StartLine: 8,
+					EndLine:   8,
+					StartPos:  88,
+					EndPos:    89,
+				},
+				FreeFloating: []*token.Token{
+					{
+						ID: token.T_WHITESPACE,
+						Value: []byte(" "),
+						Position: &position.Position{
+							StartLine: 8,
+							EndLine:   8,
+							StartPos:  87,
+							EndPos:    88,
+						},
+					},
+				},
+			},
+		},
+		&ast.StmtExpression{
+			Position: &position.Position{
+				StartLine: 9,
+				EndLine:   9,
+				StartPos:  91,
+				EndPos:    96,
+			},
+			Expr: &ast.ScalarDnumber{
+				Position: &position.Position{
+					StartLine: 9,
+					EndLine:   9,
+					StartPos:  91,
+					EndPos:    94,
+				},
+				NumberTkn: &token.Token{
+					ID: token.T_DNUMBER,
+					Value: []byte("0.2"),
+					Position: &position.Position{
+						StartLine: 9,
+						EndLine:   9,
+						StartPos:  91,
+						EndPos:    94,
+					},
+					FreeFloating: []*token.Token{
+						{
+							ID: token.T_WHITESPACE,
+							Value: []byte("\n\t"),
+							Position: &position.Position{
+								StartLine: 8,
+								EndLine:   9,
+								StartPos:  89,
+								EndPos:    91,
+							},
+						},
+					},
+				},
+				Value: []byte("0.2"),
+			},
+			SemiColonTkn: &token.Token{
+				ID: token.ID(59),
+				Value: []byte(";"),
+				Position: &position.Position{
+					StartLine: 9,
+					EndLine:   9,
+					StartPos:  95,
+					EndPos:    96,
+				},
+				FreeFloating: []*token.Token{
+					{
+						ID: token.T_WHITESPACE,
+						Value: []byte(" "),
+						Position: &position.Position{
+							StartLine: 9,
+							EndLine:   9,
+							StartPos:  94,
+							EndPos:    95,
+						},
+					},
+				},
+			},
+		},
+		&ast.StmtExpression{
+			Position: &position.Position{
+				StartLine: 12,
+				EndLine:   12,
+				StartPos:  118,
+				EndPos:    186,
+			},
+			Expr: &ast.ScalarLnumber{
+				Position: &position.Position{
+					StartLine: 12,
+					EndLine:   12,
+					StartPos:  118,
+					EndPos:    184,
+				},
+				NumberTkn: &token.Token{
+					ID: token.T_LNUMBER,
+					Value: []byte("0b0111111111111111111111111111111111111111111111111111111111111111"),
+					Position: &position.Position{
+						StartLine: 12,
+						EndLine:   12,
+						StartPos:  118,
+						EndPos:    184,
+					},
+					FreeFloating: []*token.Token{
+						{
+							ID: token.T_WHITESPACE,
+							Value: []byte("\n\n\t"),
+							Position: &position.Position{
+								StartLine: 9,
+								EndLine:   11,
+								StartPos:  96,
+								EndPos:    99,
+							},
+						},
+						{
+							ID: token.T_COMMENT,
+							Value: []byte("// binary LNumber\n"),
+							Position: &position.Position{
+								StartLine: 11,
+								EndLine:   11,
+								StartPos:  99,
+								EndPos:    117,
+							},
+						},
+						{
+							ID: token.T_WHITESPACE,
+							Value: []byte("\t"),
+							Position: &position.Position{
+								StartLine: 12,
+								EndLine:   12,
+								StartPos:  117,
+								EndPos:    118,
+							},
+						},
+					},
+				},
+				Value: []byte("0b0111111111111111111111111111111111111111111111111111111111111111"),
+			},
+			SemiColonTkn: &token.Token{
+				ID: token.ID(59),
+				Value: []byte(";"),
+				Position: &position.Position{
+					StartLine: 12,
+					EndLine:   12,
+					StartPos:  185,
+					EndPos:    186,
+				},
+				FreeFloating: []*token.Token{
+					{
+						ID: token.T_WHITESPACE,
+						Value: []byte(" "),
+						Position: &position.Position{
+							StartLine: 12,
+							EndLine:   12,
+							StartPos:  184,
+							EndPos:    185,
+						},
+					},
+				},
+			},
+		},
+		&ast.StmtExpression{
+			Position: &position.Position{
+				StartLine: 15,
+				EndLine:   15,
+				StartPos:  208,
+				EndPos:    276,
+			},
+			Expr: &ast.ScalarDnumber{
+				Position: &position.Position{
+					StartLine: 15,
+					EndLine:   15,
+					StartPos:  208,
+					EndPos:    274,
+				},
+				NumberTkn: &token.Token{
+					ID: token.T_DNUMBER,
+					Value: []byte("0b1111111111111111111111111111111111111111111111111111111111111111"),
+					Position: &position.Position{
+						StartLine: 15,
+						EndLine:   15,
+						StartPos:  208,
+						EndPos:    274,
+					},
+					FreeFloating: []*token.Token{
+						{
+							ID: token.T_WHITESPACE,
+							Value: []byte("\n\n\t"),
+							Position: &position.Position{
+								StartLine: 12,
+								EndLine:   14,
+								StartPos:  186,
+								EndPos:    189,
+							},
+						},
+						{
+							ID: token.T_COMMENT,
+							Value: []byte("// binary DNumber\n"),
+							Position: &position.Position{
+								StartLine: 14,
+								EndLine:   14,
+								StartPos:  189,
+								EndPos:    207,
+							},
+						},
+						{
+							ID: token.T_WHITESPACE,
+							Value: []byte("\t"),
+							Position: &position.Position{
+								StartLine: 15,
+								EndLine:   15,
+								StartPos:  207,
+								EndPos:    208,
+							},
+						},
+					},
+				},
+				Value: []byte("0b1111111111111111111111111111111111111111111111111111111111111111"),
+			},
+			SemiColonTkn: &token.Token{
+				ID: token.ID(59),
+				Value: []byte(";"),
+				Position: &position.Position{
+					StartLine: 15,
+					EndLine:   15,
+					StartPos:  275,
+					EndPos:    276,
+				},
+				FreeFloating: []*token.Token{
+					{
+						ID: token.T_WHITESPACE,
+						Value: []byte(" "),
+						Position: &position.Position{
+							StartLine: 15,
+							EndLine:   15,
+							StartPos:  274,
+							EndPos:    275,
+						},
+					},
+				},
+			},
+		},
+		&ast.StmtExpression{
+			Position: &position.Position{
+				StartLine: 18,
+				EndLine:   18,
+				StartPos:  292,
+				EndPos:    314,
+			},
+			Expr: &ast.ScalarLnumber{
+				Position: &position.Position{
+					StartLine: 18,
+					EndLine:   18,
+					StartPos:  292,
+					EndPos:    312,
+				},
+				NumberTkn: &token.Token{
+					ID: token.T_LNUMBER,
+					Value: []byte("0x007111111111111111"),
+					Position: &position.Position{
+						StartLine: 18,
+						EndLine:   18,
+						StartPos:  292,
+						EndPos:    312,
+					},
+					FreeFloating: []*token.Token{
+						{
+							ID: token.T_WHITESPACE,
+							Value: []byte("\n\n\t"),
+							Position: &position.Position{
+								StartLine: 15,
+								EndLine:   17,
+								StartPos:  276,
+								EndPos:    279,
+							},
+						},
+						{
+							ID: token.T_COMMENT,
+							Value: []byte("// HLNumber\n"),
+							Position: &position.Position{
+								StartLine: 17,
+								EndLine:   17,
+								StartPos:  279,
+								EndPos:    291,
+							},
+						},
+						{
+							ID: token.T_WHITESPACE,
+							Value: []byte("\t"),
+							Position: &position.Position{
+								StartLine: 18,
+								EndLine:   18,
+								StartPos:  291,
+								EndPos:    292,
+							},
+						},
+					},
+				},
+				Value: []byte("0x007111111111111111"),
+			},
+			SemiColonTkn: &token.Token{
+				ID: token.ID(59),
+				Value: []byte(";"),
+				Position: &position.Position{
+					StartLine: 18,
+					EndLine:   18,
+					StartPos:  313,
+					EndPos:    314,
+				},
+				FreeFloating: []*token.Token{
+					{
+						ID: token.T_WHITESPACE,
+						Value: []byte(" "),
+						Position: &position.Position{
+							StartLine: 18,
+							EndLine:   18,
+							StartPos:  312,
+							EndPos:    313,
+						},
+					},
+				},
+			},
+		},
+		&ast.StmtExpression{
+			Position: &position.Position{
+				StartLine: 21,
+				EndLine:   21,
+				StartPos:  330,
+				EndPos:    350,
+			},
+			Expr: &ast.ScalarDnumber{
+				Position: &position.Position{
+					StartLine: 21,
+					EndLine:   21,
+					StartPos:  330,
+					EndPos:    348,
+				},
+				NumberTkn: &token.Token{
+					ID: token.T_DNUMBER,
+					Value: []byte("0x8111111111111111"),
+					Position: &position.Position{
+						StartLine: 21,
+						EndLine:   21,
+						StartPos:  330,
+						EndPos:    348,
+					},
+					FreeFloating: []*token.Token{
+						{
+							ID: token.T_WHITESPACE,
+							Value: []byte("\n\n\t"),
+							Position: &position.Position{
+								StartLine: 18,
+								EndLine:   20,
+								StartPos:  314,
+								EndPos:    317,
+							},
+						},
+						{
+							ID: token.T_COMMENT,
+							Value: []byte("// HDNumber\n"),
+							Position: &position.Position{
+								StartLine: 20,
+								EndLine:   20,
+								StartPos:  317,
+								EndPos:    329,
+							},
+						},
+						{
+							ID: token.T_WHITESPACE,
+							Value: []byte("\t"),
+							Position: &position.Position{
+								StartLine: 21,
+								EndLine:   21,
+								StartPos:  329,
+								EndPos:    330,
+							},
+						},
+					},
+				},
+				Value: []byte("0x8111111111111111"),
+			},
+			SemiColonTkn: &token.Token{
+				ID: token.ID(59),
+				Value: []byte(";"),
+				Position: &position.Position{
+					StartLine: 21,
+					EndLine:   21,
+					StartPos:  349,
+					EndPos:    350,
+				},
+				FreeFloating: []*token.Token{
+					{
+						ID: token.T_WHITESPACE,
+						Value: []byte(" "),
+						Position: &position.Position{
+							StartLine: 21,
+							EndLine:   21,
+							StartPos:  348,
+							EndPos:    349,
+						},
+					},
+				},
+			},
+		},
+	},
+	EndTkn: &token.Token{
+		FreeFloating: []*token.Token{
+			{
+				ID: token.T_WHITESPACE,
+				Value: []byte("\n\t"),
+				Position: &position.Position{
+					StartLine: 21,
+					EndLine:   22,
+					StartPos:  350,
+					EndPos:    352,
+				},
+			},
+		},
+	},
+},

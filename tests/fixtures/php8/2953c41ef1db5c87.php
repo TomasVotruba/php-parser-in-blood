@@ -1,0 +1,1 @@
+<?php $first = Config::DEFAULTS[0];

@@ -1,0 +1,1 @@
+<?php class A { public function __construct(public int $x,) {} }

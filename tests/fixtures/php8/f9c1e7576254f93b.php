@@ -1,0 +1,1 @@
+<?php array_map(#[Pure] fn($item) => $item * 2, $items);

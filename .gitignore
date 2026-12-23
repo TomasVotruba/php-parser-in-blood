@@ -1,0 +1,11 @@
+.blood/
+/.blood/
+*.dll
+*.exe
+*.exp
+*.lib
+*.o
+*.obj
+*.pdb
+/php_parser
+/target/

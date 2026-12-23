@@ -1,0 +1,1 @@
+<?php class A { #[First, Second] #[Third] public function run() {} }

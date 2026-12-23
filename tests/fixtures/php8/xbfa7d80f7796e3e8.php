@@ -1,0 +1,1 @@
+<? final class foo extends bar { }

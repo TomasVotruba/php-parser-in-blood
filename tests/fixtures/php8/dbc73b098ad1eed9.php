@@ -1,0 +1,1 @@
+<?php $label = Suit::Hearts->label();

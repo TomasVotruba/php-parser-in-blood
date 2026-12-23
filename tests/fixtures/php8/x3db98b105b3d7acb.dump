@@ -1,0 +1,128 @@
+&ast.Root{
+	Position: &position.Position{
+		StartLine: 1,
+		EndLine:   1,
+		StartPos:  3,
+		EndPos:    12,
+	},
+	Stmts: []ast.Vertex{
+		&ast.StmtExpression{
+			Position: &position.Position{
+				StartLine: 1,
+				EndLine:   1,
+				StartPos:  3,
+				EndPos:    12,
+			},
+			Expr: &ast.ExprShellExec{
+				Position: &position.Position{
+					StartLine: 1,
+					EndLine:   1,
+					StartPos:  3,
+					EndPos:    11,
+				},
+				OpenBacktickTkn: &token.Token{
+					ID: token.ID(96),
+					Value: []byte("`"),
+					Position: &position.Position{
+						StartLine: 1,
+						EndLine:   1,
+						StartPos:  3,
+						EndPos:    4,
+					},
+					FreeFloating: []*token.Token{
+						{
+							ID: token.T_OPEN_TAG,
+							Value: []byte("<?"),
+							Position: &position.Position{
+								StartLine: 1,
+								EndLine:   1,
+								StartPos:  0,
+								EndPos:    2,
+							},
+						},
+						{
+							ID: token.T_WHITESPACE,
+							Value: []byte(" "),
+							Position: &position.Position{
+								StartLine: 1,
+								EndLine:   1,
+								StartPos:  2,
+								EndPos:    3,
+							},
+						},
+					},
+				},
+				Parts: []ast.Vertex{
+					&ast.ScalarEncapsedStringPart{
+						Position: &position.Position{
+							StartLine: 1,
+							EndLine:   1,
+							StartPos:  4,
+							EndPos:    8,
+						},
+						EncapsedStrTkn: &token.Token{
+							ID: token.T_ENCAPSED_AND_WHITESPACE,
+							Value: []byte("cmd "),
+							Position: &position.Position{
+								StartLine: 1,
+								EndLine:   1,
+								StartPos:  4,
+								EndPos:    8,
+							},
+						},
+						Value: []byte("cmd "),
+					},
+					&ast.ExprVariable{
+						Position: &position.Position{
+							StartLine: 1,
+							EndLine:   1,
+							StartPos:  8,
+							EndPos:    10,
+						},
+						Name: &ast.Identifier{
+							Position: &position.Position{
+								StartLine: 1,
+								EndLine:   1,
+								StartPos:  8,
+								EndPos:    10,
+							},
+							IdentifierTkn: &token.Token{
+								ID: token.T_VARIABLE,
+								Value: []byte("$a"),
+								Position: &position.Position{
+									StartLine: 1,
+									EndLine:   1,
+									StartPos:  8,
+									EndPos:    10,
+								},
+							},
+							Value: []byte("$a"),
+						},
+					},
+				},
+				CloseBacktickTkn: &token.Token{
+					ID: token.ID(96),
+					Value: []byte("`"),
+					Position: &position.Position{
+						StartLine: 1,
+						EndLine:   1,
+						StartPos:  10,
+						EndPos:    11,
+					},
+				},
+			},
+			SemiColonTkn: &token.Token{
+				ID: token.ID(59),
+				Value: []byte(";"),
+				Position: &position.Position{
+					StartLine: 1,
+					EndLine:   1,
+					StartPos:  11,
+					EndPos:    12,
+				},
+			},
+		},
+	},
+	EndTkn: &token.Token{
+	},
+},

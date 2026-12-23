@@ -1,0 +1,3 @@
+version: 8.4
+error: 3 3 18 19 "syntax error: unexpected T_NS_SEPARATOR"
+error: 4 4 41 42 "syntax error: unexpected T_NS_SEPARATOR"

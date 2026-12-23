@@ -1,0 +1,1 @@
+<?php enum E: string { const string NAME = 'a'; case One = 'one'; }

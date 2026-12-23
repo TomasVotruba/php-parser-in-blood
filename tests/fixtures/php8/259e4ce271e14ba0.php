@@ -1,0 +1,1 @@
+<?php $command = new #[AsCommand(name: 'foo')] class extends Command {};

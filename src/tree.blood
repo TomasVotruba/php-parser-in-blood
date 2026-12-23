@@ -1,0 +1,208 @@
+/// Tree of one parsed file: the source, every token and every node, addressed by index.
+namespace php_parser
+
+/// Source position: 1-based lines, 0-based byte offsets; `-1` where Go has no value.
+@derive(Copy, Eq)
+pub struct Pos {
+    pub start_line: i32 = 0
+    pub end_line: i32 = 0
+    pub start_pos: i32 = 0
+    pub end_pos: i32 = 0
+}
+
+/// Lexed token. The value is `src[value_start..value_end]` when `has_value`;
+/// free-floating tokens before it are `ff[ff_start..ff_end]` when `has_ff`.
+@derive(Copy)
+pub struct Token {
+    pub id: i32 = 0
+    pub has_value: bool = false
+    pub value_start: u32 = 0
+    pub value_end: u32 = 0
+    pub has_pos: bool = false
+    pub pos: Pos = Pos {}
+    pub has_ff: bool = false
+    pub ff_start: u32 = 0
+    pub ff_end: u32 = 0
+}
+
+/// Value of a node field. Lists may be empty, which Go dumps as `{}`.
+pub enum Val {
+    Tok(u32)
+    Toks(Vec<u32>)
+    Child(u32)
+    Children(Vec<u32>)
+    Bytes(u32, u32)
+}
+
+pub struct Slot {
+    pub field: Field
+    pub val: Val
+}
+
+pub struct Node {
+    pub kind: Kind
+    pub has_pos: bool
+    pub pos: Pos
+    pub slots: Vec<Slot>
+}
+
+pub struct Tree {
+    pub src: Vec<u8>
+    /// Tokens the parser refers to.
+    pub tokens: Vec<Token>
+    /// Free-floating tokens: whitespace, comments, open tags.
+    pub ff: Vec<Token>
+    pub nodes: Vec<Node>
+}
+
+pub fn Tree.new(move src: Vec<u8>) -> Tree {
+    let n = src.len()
+    Tree {
+        src,
+        tokens: Vec.with_capacity<Token>(n / 4 + 16),
+        ff: Vec.with_capacity<Token>(n / 8 + 16),
+        nodes: Vec.with_capacity<Node>(n / 6 + 16),
+    }
+}
+
+// ---- tokens ----
+
+pub fn Tree.add_token(mut t: Tree, tok: Token) -> u32 {
+    let id = t.tokens.len().to_u32()
+    t.tokens.push(tok)
+    id
+}
+
+pub fn Tree.tok(t: Tree, i: u32) -> Token { t.tokens[i.to_u64()] }
+
+pub fn Tree.tok_id(t: Tree, i: u32) -> i32 { t.tokens[i.to_u64()].id }
+
+/// Position of a token, zero when it has none.
+pub fn Tree.tok_pos(t: Tree, i: u32) -> Pos {
+    let tok = t.tokens[i.to_u64()]
+    if tok.has_pos { tok.pos } else { Pos {} }
+}
+
+/// Whether the token's text equals `word` ignoring ASCII case.
+pub fn Tree.tok_is_ci(t: Tree, i: u32, word: str) -> bool {
+    let tok = t.tokens[i.to_u64()]
+    let len = (tok.value_end - tok.value_start).to_u64()
+    if !tok.has_value || len != word.len() { return false }
+    let start = tok.value_start.to_u64()
+    for j in 0..len {
+        if lower(t.src[start + j]) != lower(word.byte(j)) { return false }
+    }
+    true
+}
+
+pub fn lower(c: u8) -> u8 {
+    if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+}
+
+// ---- nodes ----
+
+pub fn Tree.node(mut t: Tree, kind: Kind, pos: Option<Pos>) -> u32 {
+    let id = t.nodes.len().to_u32()
+    let has_pos = pos.is_some()
+    let p = pos ?? Pos {}
+    t.nodes.push(Node { kind, has_pos, pos: p, slots: [] })
+    id
+}
+
+pub fn Tree.kind(t: Tree, n: u32) -> Kind { t.nodes[n.to_u64()].kind }
+
+pub fn Tree.pos(t: Tree, n: u32) -> Option<Pos> {
+    let node = t.nodes[n.to_u64()]
+    if node.has_pos { .Some(node.pos) } else { .None }
+}
+
+pub fn Tree.set_pos(mut t: Tree, n: u32, pos: Option<Pos>) {
+    let i = n.to_u64()
+    t.nodes[i].has_pos = pos.is_some()
+    t.nodes[i].pos = pos ?? Pos {}
+}
+
+/// Set field `f` of node `n`, replacing an earlier value.
+pub fn Tree.set(mut t: Tree, n: u32, f: Field, move v: Val) {
+    let i = n.to_u64()
+    for j in 0..t.nodes[i].slots.len() {
+        if t.nodes[i].slots[j].field == f {
+            t.nodes[i].slots[j] = Slot { field: f, val: v }
+            return
+        }
+    }
+    t.nodes[i].slots.push(Slot { field: f, val: v })
+}
+
+pub fn Tree.set_tok(mut t: Tree, n: u32, f: Field, tok: u32) { t.set(n, f, .Tok(tok)) }
+
+pub fn Tree.set_tok_opt(mut t: Tree, n: u32, f: Field, tok: Option<u32>) {
+    if tok is .Some(x) { t.set(n, f, .Tok(x)) }
+}
+
+pub fn Tree.set_child(mut t: Tree, n: u32, f: Field, c: u32) { t.set(n, f, .Child(c)) }
+
+pub fn Tree.set_child_opt(mut t: Tree, n: u32, f: Field, c: Option<u32>) {
+    if c is .Some(x) { t.set(n, f, .Child(x)) }
+}
+
+pub fn Tree.set_children(mut t: Tree, n: u32, f: Field, move v: Vec<u32>) { t.set(n, f, .Children(v)) }
+
+pub fn Tree.set_toks(mut t: Tree, n: u32, f: Field, move v: Vec<u32>) { t.set(n, f, .Toks(v)) }
+
+/// Set a `[]byte` field to the text of token `tok`, if it has any.
+pub fn Tree.set_value(mut t: Tree, n: u32, f: Field, tok: u32) {
+    let x = t.tokens[tok.to_u64()]
+    if x.has_value { t.set(n, f, .Bytes(x.value_start, x.value_end)) }
+}
+
+/// Remove field `f` of node `n`.
+pub fn Tree.unset(mut t: Tree, n: u32, f: Field) {
+    let i = n.to_u64()
+    let keep: Vec<Slot> = []
+    for s in move std.mem.take(mut t.nodes[i].slots) {
+        if s.field != f { keep.push(move s) }
+    }
+    t.nodes[i].slots = keep
+}
+
+pub fn Tree.has(t: Tree, n: u32, f: Field) -> bool {
+    for s in t.nodes[n.to_u64()].slots {
+        if s.field == f { return true }
+    }
+    false
+}
+
+pub fn Tree.child(t: Tree, n: u32, f: Field) -> Option<u32> {
+    for s in t.nodes[n.to_u64()].slots {
+        if s.field == f {
+            if s.val is .Child(c) { return .Some(c) }
+            return .None
+        }
+    }
+    .None
+}
+
+pub fn Tree.tok_of(t: Tree, n: u32, f: Field) -> Option<u32> {
+    for s in t.nodes[n.to_u64()].slots {
+        if s.field == f {
+            if s.val is .Tok(c) { return .Some(c) }
+            return .None
+        }
+    }
+    .None
+}
+
+/// A copy of list field `f` of node `n`.
+pub fn Tree.children(t: Tree, n: u32, f: Field) -> Option<Vec<u32>> {
+    for s in t.nodes[n.to_u64()].slots {
+        if s.field == f {
+            match s.val {
+                .Children(xs) => return .Some(xs.clone()),
+                .Toks(xs) => return .Some(xs.clone()),
+                _ => return .None,
+            }
+        }
+    }
+    .None
+}

@@ -1,0 +1,1 @@
+<?php $label = "Sum: " . $a + $b;

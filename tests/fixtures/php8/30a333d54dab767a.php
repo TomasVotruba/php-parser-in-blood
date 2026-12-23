@@ -1,0 +1,1 @@
+<?php class A { public function __construct(#[Autowire] private Logger $logger) {} }

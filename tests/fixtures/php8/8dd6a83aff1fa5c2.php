@@ -1,0 +1,1 @@
+<?php function make(): static {}

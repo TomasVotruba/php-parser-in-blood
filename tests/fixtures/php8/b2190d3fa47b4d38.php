@@ -1,0 +1,1 @@
+<?php function sort(array &$items) {}

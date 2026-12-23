@@ -1,0 +1,1 @@
+<?php $matches = $a . $b |> strtoupper(...) === 'AB';

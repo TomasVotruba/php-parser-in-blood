@@ -1,0 +1,1 @@
+<?php (void) $repository->save($entity);

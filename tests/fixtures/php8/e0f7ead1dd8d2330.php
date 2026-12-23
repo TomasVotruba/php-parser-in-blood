@@ -1,0 +1,1 @@
+<?php Strings::pad(?, 10, ...);

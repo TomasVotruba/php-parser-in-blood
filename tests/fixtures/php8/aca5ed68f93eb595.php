@@ -1,0 +1,1 @@
+<?php $mime = (string) new \finfo(FILEINFO_MIME_TYPE)->buffer($chunk);

@@ -1,0 +1,4 @@
+version: 8.4
+error: 325 325 5301 5302 "syntax error: unexpected '{'"
+error: 325 325 5312 5313 "syntax error: unexpected '}'"
+error: 374 374 6226 6227 "syntax error: unexpected '{'"

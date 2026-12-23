@@ -1,0 +1,1 @@
+<?php class A { const ?Bar C = null; }

@@ -1,0 +1,1 @@
+<?php enum Suit: string implements HasColor, JsonSerializable { case Hearts = 'H'; }

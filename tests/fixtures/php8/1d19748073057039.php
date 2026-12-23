@@ -1,0 +1,1 @@
+<?php function f(int|string|null $x) {}

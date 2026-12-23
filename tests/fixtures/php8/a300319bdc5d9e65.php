@@ -1,0 +1,1 @@
+<?php class A { public function set(Countable&Traversable $items) {} }

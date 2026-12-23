@@ -1,0 +1,1 @@
+<?php class A { private function get(): (X&Y)|null {} }

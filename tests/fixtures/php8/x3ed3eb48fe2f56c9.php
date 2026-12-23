@@ -1,0 +1,1 @@
+<? class foo{ public static function &bar(): void {} }

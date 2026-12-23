@@ -1,0 +1,1 @@
+<? new class() extends foo implements bar, baz { };

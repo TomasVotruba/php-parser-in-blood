@@ -1,0 +1,1 @@
+<?php $mask = $flags & $other;

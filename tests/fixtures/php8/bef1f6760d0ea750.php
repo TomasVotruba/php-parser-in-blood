@@ -1,0 +1,1 @@
+<?php class A { #[Column(type: 'string')] private string $name; }

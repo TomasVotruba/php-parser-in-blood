@@ -1,0 +1,1 @@
+<?php enum RedirectUrlToken: string { case PageLink = 'pagelink'; }

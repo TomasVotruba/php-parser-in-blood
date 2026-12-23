@@ -1,0 +1,1 @@
+<?php class A { #[Deprecated] public const B = 1; }

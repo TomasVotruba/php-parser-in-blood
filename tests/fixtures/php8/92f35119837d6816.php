@@ -1,0 +1,1 @@
+<?php class A { public function run((Countable&Traversable)|array $items) {} }

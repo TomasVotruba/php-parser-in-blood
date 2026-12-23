@@ -1,0 +1,1 @@
+<? class foo {public static $a, $b = 1;}

@@ -1,0 +1,1 @@
+<?php class A { const int F = 4, G = 5; }

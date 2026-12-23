@@ -1,0 +1,9 @@
+// Placeholder until the lexer and php8 parser land: lexes nothing, returns an empty root.
+namespace php_parser
+
+pub fn php8_parse(move src: Vec<u8>, version: Version) -> ParseResult {
+    let t = Tree.new(move src)
+    let root = t.node(.Root, make_pos(-1, -1, -1, -1))
+    t.set_children(root, .Stmts, [])
+    ParseResult { tree: t, root: .Some(root), errors: [] }
+}

@@ -1,0 +1,1 @@
+<?php $object = new (static::getModel());

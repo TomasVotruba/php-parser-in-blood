@@ -1,0 +1,32 @@
+namespace php_parser
+
+/// PHP language version, `major.minor`.
+@derive(Copy, Eq)
+pub struct Version {
+    pub major: u64
+    pub minor: u64
+}
+
+pub fn Version.new(major: u64, minor: u64) -> Version { Version { major, minor } }
+
+/// Parse a `major.minor` string such as "8.3".
+pub fn Version.parse(s: str) -> Option<Version> {
+    let parts = s.split(".")
+    if parts.len() != 2 { return .None }
+    let major = try { std.num.parse_u64(parts[0])? } catch { _ => return .None }
+    let minor = try { std.num.parse_u64(parts[1])? } catch { _ => return .None }
+    .Some(Version { major, minor })
+}
+
+pub fn Version.code(v: Version) -> u64 { v.major * 1000 + v.minor }
+
+pub fn Version.at_least(v: Version, major: u64, minor: u64) -> bool { v.code() >= major * 1000 + minor }
+
+pub fn Version.less_than(v: Version, major: u64, minor: u64) -> bool { v.code() < major * 1000 + minor }
+
+test "parses versions" {
+    let v = Version.parse("8.3") ?? Version.new(0, 0)
+    assert v.major == 8 && v.minor == 3
+    assert v.at_least(8, 0) && !v.at_least(8, 4)
+    assert Version.parse("8").is_none()
+}

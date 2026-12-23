@@ -1,0 +1,34 @@
+namespace php_parser
+
+/// Parse error with the position of the token it was reported at.
+pub struct ParseError {
+    pub msg: str
+    pub has_pos: bool = false
+    pub pos: Pos = Pos {}
+}
+
+/// Meta text in the Go oracle's format: the version line plus one line per error.
+pub fn render_meta(version: str, errors: Vec<ParseError>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("version: ")
+    out.push_str(version)
+    out.push_byte('\n')
+    for e in errors {
+        out.push_str("error: ")
+        if e.has_pos {
+            out.push_i64(e.pos.start_line.to_i64())
+            out.push_byte(' ')
+            out.push_i64(e.pos.end_line.to_i64())
+            out.push_byte(' ')
+            out.push_i64(e.pos.start_pos.to_i64())
+            out.push_byte(' ')
+            out.push_i64(e.pos.end_pos.to_i64())
+        } else {
+            out.push_str("nil")
+        }
+        out.push_byte(' ')
+        go_quote(std.bytes.of_str(e.msg), mut out)
+        out.push_byte('\n')
+    }
+    out
+}

@@ -1,0 +1,2561 @@
+&ast.Root{
+	Position: &position.Position{
+		StartLine: 2,
+		EndLine:   9,
+		StartPos:  6,
+		EndPos:    320,
+	},
+	Stmts: []ast.Vertex{
+		&ast.StmtExpression{
+			Position: &position.Position{
+				StartLine: 2,
+				EndLine:   2,
+				StartPos:  6,
+				EndPos:    37,
+			},
+			Expr: &ast.ExprAssign{
+				Position: &position.Position{
+					StartLine: 2,
+					EndLine:   2,
+					StartPos:  6,
+					EndPos:    36,
+				},
+				Var: &ast.ExprVariable{
+					Position: &position.Position{
+						StartLine: 2,
+						EndLine:   2,
+						StartPos:  6,
+						EndPos:    11,
+					},
+					Name: &ast.Identifier{
+						Position: &position.Position{
+							StartLine: 2,
+							EndLine:   2,
+							StartPos:  6,
+							EndPos:    11,
+						},
+						IdentifierTkn: &token.Token{
+							ID: token.T_VARIABLE,
+							Value: []byte("$pure"),
+							Position: &position.Position{
+								StartLine: 2,
+								EndLine:   2,
+								StartPos:  6,
+								EndPos:    11,
+							},
+							FreeFloating: []*token.Token{
+								{
+									ID: token.T_OPEN_TAG,
+									Value: []byte("<?php"),
+									Position: &position.Position{
+										StartLine: 1,
+										EndLine:   1,
+										StartPos:  0,
+										EndPos:    5,
+									},
+								},
+								{
+									ID: token.T_WHITESPACE,
+									Value: []byte("\n"),
+									Position: &position.Position{
+										StartLine: 1,
+										EndLine:   1,
+										StartPos:  5,
+										EndPos:    6,
+									},
+								},
+							},
+						},
+						Value: []byte("$pure"),
+					},
+				},
+				EqualTkn: &token.Token{
+					ID: token.ID(61),
+					Value: []byte("="),
+					Position: &position.Position{
+						StartLine: 2,
+						EndLine:   2,
+						StartPos:  12,
+						EndPos:    13,
+					},
+					FreeFloating: []*token.Token{
+						{
+							ID: token.T_WHITESPACE,
+							Value: []byte(" "),
+							Position: &position.Position{
+								StartLine: 2,
+								EndLine:   2,
+								StartPos:  11,
+								EndPos:    12,
+							},
+						},
+					},
+				},
+				Expr: &ast.ExprClosure{
+					Position: &position.Position{
+						StartLine: 2,
+						EndLine:   2,
+						StartPos:  14,
+						EndPos:    36,
+					},
+					AttrGroups: []ast.Vertex{
+						&ast.AttributeGroup{
+							Position: &position.Position{
+								StartLine: 2,
+								EndLine:   2,
+								StartPos:  14,
+								EndPos:    21,
+							},
+							OpenAttributeTkn: &token.Token{
+								ID: token.T_ATTRIBUTE,
+								Value: []byte("#["),
+								Position: &position.Position{
+									StartLine: 2,
+									EndLine:   2,
+									StartPos:  14,
+									EndPos:    16,
+								},
+								FreeFloating: []*token.Token{
+									{
+										ID: token.T_WHITESPACE,
+										Value: []byte(" "),
+										Position: &position.Position{
+											StartLine: 2,
+											EndLine:   2,
+											StartPos:  13,
+											EndPos:    14,
+										},
+									},
+								},
+							},
+							Attrs: []ast.Vertex{
+								&ast.Attribute{
+									Position: &position.Position{
+										StartLine: 2,
+										EndLine:   2,
+										StartPos:  16,
+										EndPos:    20,
+									},
+									Name: &ast.Name{
+										Position: &position.Position{
+											StartLine: 2,
+											EndLine:   2,
+											StartPos:  16,
+											EndPos:    20,
+										},
+										Parts: []ast.Vertex{
+											&ast.NamePart{
+												Position: &position.Position{
+													StartLine: 2,
+													EndLine:   2,
+													StartPos:  16,
+													EndPos:    20,
+												},
+												StringTkn: &token.Token{
+													ID: token.T_STRING,
+													Value: []byte("Pure"),
+													Position: &position.Position{
+														StartLine: 2,
+														EndLine:   2,
+														StartPos:  16,
+														EndPos:    20,
+													},
+												},
+												Value: []byte("Pure"),
+											},
+										},
+									},
+								},
+							},
+							CloseAttributeTkn: &token.Token{
+								ID: token.ID(93),
+								Value: []byte("]"),
+								Position: &position.Position{
+									StartLine: 2,
+									EndLine:   2,
+									StartPos:  20,
+									EndPos:    21,
+								},
+							},
+						},
+					},
+					FunctionTkn: &token.Token{
+						ID: token.T_FUNCTION,
+						Value: []byte("function"),
+						Position: &position.Position{
+							StartLine: 2,
+							EndLine:   2,
+							StartPos:  22,
+							EndPos:    30,
+						},
+						FreeFloating: []*token.Token{
+							{
+								ID: token.T_WHITESPACE,
+								Value: []byte(" "),
+								Position: &position.Position{
+									StartLine: 2,
+									EndLine:   2,
+									StartPos:  21,
+									EndPos:    22,
+								},
+							},
+						},
+					},
+					OpenParenthesisTkn: &token.Token{
+						ID: token.ID(40),
+						Value: []byte("("),
+						Position: &position.Position{
+							StartLine: 2,
+							EndLine:   2,
+							StartPos:  31,
+							EndPos:    32,
+						},
+						FreeFloating: []*token.Token{
+							{
+								ID: token.T_WHITESPACE,
+								Value: []byte(" "),
+								Position: &position.Position{
+									StartLine: 2,
+									EndLine:   2,
+									StartPos:  30,
+									EndPos:    31,
+								},
+							},
+						},
+					},
+					CloseParenthesisTkn: &token.Token{
+						ID: token.ID(41),
+						Value: []byte(")"),
+						Position: &position.Position{
+							StartLine: 2,
+							EndLine:   2,
+							StartPos:  32,
+							EndPos:    33,
+						},
+					},
+					OpenCurlyBracketTkn: &token.Token{
+						ID: token.ID(123),
+						Value: []byte("{"),
+						Position: &position.Position{
+							StartLine: 2,
+							EndLine:   2,
+							StartPos:  34,
+							EndPos:    35,
+						},
+						FreeFloating: []*token.Token{
+							{
+								ID: token.T_WHITESPACE,
+								Value: []byte(" "),
+								Position: &position.Position{
+									StartLine: 2,
+									EndLine:   2,
+									StartPos:  33,
+									EndPos:    34,
+								},
+							},
+						},
+					},
+					Stmts: []ast.Vertex{},
+					CloseCurlyBracketTkn: &token.Token{
+						ID: token.ID(125),
+						Value: []byte("}"),
+						Position: &position.Position{
+							StartLine: 2,
+							EndLine:   2,
+							StartPos:  35,
+							EndPos:    36,
+						},
+					},
+				},
+			},
+			SemiColonTkn: &token.Token{
+				ID: token.ID(59),
+				Value: []byte(";"),
+				Position: &position.Position{
+					StartLine: 2,
+					EndLine:   2,
+					StartPos:  36,
+					EndPos:    37,
+				},
+			},
+		},
+		&ast.StmtExpression{
+			Position: &position.Position{
+				StartLine: 3,
+				EndLine:   4,
+				StartPos:  38,
+				EndPos:    135,
+			},
+			Expr: &ast.ExprAssign{
+				Position: &position.Position{
+					StartLine: 3,
+					EndLine:   4,
+					StartPos:  38,
+					EndPos:    134,
+				},
+				Var: &ast.ExprVariable{
+					Position: &position.Position{
+						StartLine: 3,
+						EndLine:   3,
+						StartPos:  38,
+						EndPos:    43,
+					},
+					Name: &ast.Identifier{
+						Position: &position.Position{
+							StartLine: 3,
+							EndLine:   3,
+							StartPos:  38,
+							EndPos:    43,
+						},
+						IdentifierTkn: &token.Token{
+							ID: token.T_VARIABLE,
+							Value: []byte("$both"),
+							Position: &position.Position{
+								StartLine: 3,
+								EndLine:   3,
+								StartPos:  38,
+								EndPos:    43,
+							},
+							FreeFloating: []*token.Token{
+								{
+									ID: token.T_WHITESPACE,
+									Value: []byte("\n"),
+									Position: &position.Position{
+										StartLine: 2,
+										EndLine:   2,
+										StartPos:  37,
+										EndPos:    38,
+									},
+								},
+							},
+						},
+						Value: []byte("$both"),
+					},
+				},
+				EqualTkn: &token.Token{
+					ID: token.ID(61),
+					Value: []byte("="),
+					Position: &position.Position{
+						StartLine: 3,
+						EndLine:   3,
+						StartPos:  44,
+						EndPos:    45,
+					},
+					FreeFloating: []*token.Token{
+						{
+							ID: token.T_WHITESPACE,
+							Value: []byte(" "),
+							Position: &position.Position{
+								StartLine: 3,
+								EndLine:   3,
+								StartPos:  43,
+								EndPos:    44,
+							},
+						},
+					},
+				},
+				Expr: &ast.ExprClosure{
+					Position: &position.Position{
+						StartLine: 3,
+						EndLine:   4,
+						StartPos:  57,
+						EndPos:    134,
+					},
+					AttrGroups: []ast.Vertex{
+						&ast.AttributeGroup{
+							Position: &position.Position{
+								StartLine: 3,
+								EndLine:   3,
+								StartPos:  57,
+								EndPos:    61,
+							},
+							OpenAttributeTkn: &token.Token{
+								ID: token.T_ATTRIBUTE,
+								Value: []byte("#["),
+								Position: &position.Position{
+									StartLine: 3,
+									EndLine:   3,
+									StartPos:  57,
+									EndPos:    59,
+								},
+								FreeFloating: []*token.Token{
+									{
+										ID: token.T_WHITESPACE,
+										Value: []byte(" "),
+										Position: &position.Position{
+											StartLine: 3,
+											EndLine:   3,
+											StartPos:  45,
+											EndPos:    46,
+										},
+									},
+									{
+										ID: token.T_COMMENT,
+										Value: []byte("/* note */"),
+										Position: &position.Position{
+											StartLine: 3,
+											EndLine:   3,
+											StartPos:  46,
+											EndPos:    56,
+										},
+									},
+									{
+										ID: token.T_WHITESPACE,
+										Value: []byte(" "),
+										Position: &position.Position{
+											StartLine: 3,
+											EndLine:   3,
+											StartPos:  56,
+											EndPos:    57,
+										},
+									},
+								},
+							},
+							Attrs: []ast.Vertex{
+								&ast.Attribute{
+									Position: &position.Position{
+										StartLine: 3,
+										EndLine:   3,
+										StartPos:  59,
+										EndPos:    60,
+									},
+									Name: &ast.Name{
+										Position: &position.Position{
+											StartLine: 3,
+											EndLine:   3,
+											StartPos:  59,
+											EndPos:    60,
+										},
+										Parts: []ast.Vertex{
+											&ast.NamePart{
+												Position: &position.Position{
+													StartLine: 3,
+													EndLine:   3,
+													StartPos:  59,
+													EndPos:    60,
+												},
+												StringTkn: &token.Token{
+													ID: token.T_STRING,
+													Value: []byte("A"),
+													Position: &position.Position{
+														StartLine: 3,
+														EndLine:   3,
+														StartPos:  59,
+														EndPos:    60,
+													},
+												},
+												Value: []byte("A"),
+											},
+										},
+									},
+								},
+							},
+							CloseAttributeTkn: &token.Token{
+								ID: token.ID(93),
+								Value: []byte("]"),
+								Position: &position.Position{
+									StartLine: 3,
+									EndLine:   3,
+									StartPos:  60,
+									EndPos:    61,
+								},
+							},
+						},
+						&ast.AttributeGroup{
+							Position: &position.Position{
+								StartLine: 4,
+								EndLine:   4,
+								StartPos:  66,
+								EndPos:    75,
+							},
+							OpenAttributeTkn: &token.Token{
+								ID: token.T_ATTRIBUTE,
+								Value: []byte("#["),
+								Position: &position.Position{
+									StartLine: 4,
+									EndLine:   4,
+									StartPos:  66,
+									EndPos:    68,
+								},
+								FreeFloating: []*token.Token{
+									{
+										ID: token.T_WHITESPACE,
+										Value: []byte("\n    "),
+										Position: &position.Position{
+											StartLine: 3,
+											EndLine:   4,
+											StartPos:  61,
+											EndPos:    66,
+										},
+									},
+								},
+							},
+							Attrs: []ast.Vertex{
+								&ast.Attribute{
+									Position: &position.Position{
+										StartLine: 4,
+										EndLine:   4,
+										StartPos:  68,
+										EndPos:    74,
+									},
+									Name: &ast.Name{
+										Position: &position.Position{
+											StartLine: 4,
+											EndLine:   4,
+											StartPos:  68,
+											EndPos:    69,
+										},
+										Parts: []ast.Vertex{
+											&ast.NamePart{
+												Position: &position.Position{
+													StartLine: 4,
+													EndLine:   4,
+													StartPos:  68,
+													EndPos:    69,
+												},
+												StringTkn: &token.Token{
+													ID: token.T_STRING,
+													Value: []byte("B"),
+													Position: &position.Position{
+														StartLine: 4,
+														EndLine:   4,
+														StartPos:  68,
+														EndPos:    69,
+													},
+												},
+												Value: []byte("B"),
+											},
+										},
+									},
+									OpenParenthesisTkn: &token.Token{
+										ID: token.ID(40),
+										Value: []byte("("),
+										Position: &position.Position{
+											StartLine: 4,
+											EndLine:   4,
+											StartPos:  69,
+											EndPos:    70,
+										},
+									},
+									Args: []ast.Vertex{
+										&ast.Argument{
+											Position: &position.Position{
+												StartLine: 4,
+												EndLine:   4,
+												StartPos:  71,
+												EndPos:    72,
+											},
+											Expr: &ast.ScalarLnumber{
+												Position: &position.Position{
+													StartLine: 4,
+													EndLine:   4,
+													StartPos:  71,
+													EndPos:    72,
+												},
+												NumberTkn: &token.Token{
+													ID: token.T_LNUMBER,
+													Value: []byte("1"),
+													Position: &position.Position{
+														StartLine: 4,
+														EndLine:   4,
+														StartPos:  71,
+														EndPos:    72,
+													},
+													FreeFloating: []*token.Token{
+														{
+															ID: token.T_WHITESPACE,
+															Value: []byte(" "),
+															Position: &position.Position{
+																StartLine: 4,
+																EndLine:   4,
+																StartPos:  70,
+																EndPos:    71,
+															},
+														},
+													},
+												},
+												Value: []byte("1"),
+											},
+										},
+									},
+									CloseParenthesisTkn: &token.Token{
+										ID: token.ID(41),
+										Value: []byte(")"),
+										Position: &position.Position{
+											StartLine: 4,
+											EndLine:   4,
+											StartPos:  73,
+											EndPos:    74,
+										},
+										FreeFloating: []*token.Token{
+											{
+												ID: token.T_WHITESPACE,
+												Value: []byte(" "),
+												Position: &position.Position{
+													StartLine: 4,
+													EndLine:   4,
+													StartPos:  72,
+													EndPos:    73,
+												},
+											},
+										},
+									},
+								},
+							},
+							CloseAttributeTkn: &token.Token{
+								ID: token.ID(93),
+								Value: []byte("]"),
+								Position: &position.Position{
+									StartLine: 4,
+									EndLine:   4,
+									StartPos:  74,
+									EndPos:    75,
+								},
+							},
+						},
+					},
+					StaticTkn: &token.Token{
+						ID: token.T_STATIC,
+						Value: []byte("static"),
+						Position: &position.Position{
+							StartLine: 4,
+							EndLine:   4,
+							StartPos:  78,
+							EndPos:    84,
+						},
+						FreeFloating: []*token.Token{
+							{
+								ID: token.T_WHITESPACE,
+								Value: []byte("   "),
+								Position: &position.Position{
+									StartLine: 4,
+									EndLine:   4,
+									StartPos:  75,
+									EndPos:    78,
+								},
+							},
+						},
+					},
+					FunctionTkn: &token.Token{
+						ID: token.T_FUNCTION,
+						Value: []byte("function"),
+						Position: &position.Position{
+							StartLine: 4,
+							EndLine:   4,
+							StartPos:  87,
+							EndPos:    95,
+						},
+						FreeFloating: []*token.Token{
+							{
+								ID: token.T_WHITESPACE,
+								Value: []byte("   "),
+								Position: &position.Position{
+									StartLine: 4,
+									EndLine:   4,
+									StartPos:  84,
+									EndPos:    87,
+								},
+							},
+						},
+					},
+					OpenParenthesisTkn: &token.Token{
+						ID: token.ID(40),
+						Value: []byte("("),
+						Position: &position.Position{
+							StartLine: 4,
+							EndLine:   4,
+							StartPos:  96,
+							EndPos:    97,
+						},
+						FreeFloating: []*token.Token{
+							{
+								ID: token.T_WHITESPACE,
+								Value: []byte(" "),
+								Position: &position.Position{
+									StartLine: 4,
+									EndLine:   4,
+									StartPos:  95,
+									EndPos:    96,
+								},
+							},
+						},
+					},
+					Params: []ast.Vertex{
+						&ast.Parameter{
+							Position: &position.Position{
+								StartLine: 4,
+								EndLine:   4,
+								StartPos:  98,
+								EndPos:    100,
+							},
+							Var: &ast.ExprVariable{
+								Position: &position.Position{
+									StartLine: 4,
+									EndLine:   4,
+									StartPos:  98,
+									EndPos:    100,
+								},
+								Name: &ast.Identifier{
+									Position: &position.Position{
+										StartLine: 4,
+										EndLine:   4,
+										StartPos:  98,
+										EndPos:    100,
+									},
+									IdentifierTkn: &token.Token{
+										ID: token.T_VARIABLE,
+										Value: []byte("$a"),
+										Position: &position.Position{
+											StartLine: 4,
+											EndLine:   4,
+											StartPos:  98,
+											EndPos:    100,
+										},
+										FreeFloating: []*token.Token{
+											{
+												ID: token.T_WHITESPACE,
+												Value: []byte(" "),
+												Position: &position.Position{
+													StartLine: 4,
+													EndLine:   4,
+													StartPos:  97,
+													EndPos:    98,
+												},
+											},
+										},
+									},
+									Value: []byte("$a"),
+								},
+							},
+						},
+					},
+					CloseParenthesisTkn: &token.Token{
+						ID: token.ID(41),
+						Value: []byte(")"),
+						Position: &position.Position{
+							StartLine: 4,
+							EndLine:   4,
+							StartPos:  101,
+							EndPos:    102,
+						},
+						FreeFloating: []*token.Token{
+							{
+								ID: token.T_WHITESPACE,
+								Value: []byte(" "),
+								Position: &position.Position{
+									StartLine: 4,
+									EndLine:   4,
+									StartPos:  100,
+									EndPos:    101,
+								},
+							},
+						},
+					},
+					UseTkn: &token.Token{
+						ID: token.T_USE,
+						Value: []byte("use"),
+						Position: &position.Position{
+							StartLine: 4,
+							EndLine:   4,
+							StartPos:  103,
+							EndPos:    106,
+						},
+						FreeFloating: []*token.Token{
+							{
+								ID: token.T_WHITESPACE,
+								Value: []byte(" "),
+								Position: &position.Position{
+									StartLine: 4,
+									EndLine:   4,
+									StartPos:  102,
+									EndPos:    103,
+								},
+							},
+						},
+					},
+					UseOpenParenthesisTkn: &token.Token{
+						ID: token.ID(40),
+						Value: []byte("("),
+						Position: &position.Position{
+							StartLine: 4,
+							EndLine:   4,
+							StartPos:  107,
+							EndPos:    108,
+						},
+						FreeFloating: []*token.Token{
+							{
+								ID: token.T_WHITESPACE,
+								Value: []byte(" "),
+								Position: &position.Position{
+									StartLine: 4,
+									EndLine:   4,
+									StartPos:  106,
+									EndPos:    107,
+								},
+							},
+						},
+					},
+					Uses: []ast.Vertex{
+						&ast.ExprClosureUse{
+							Position: &position.Position{
+								StartLine: 4,
+								EndLine:   4,
+								StartPos:  109,
+								EndPos:    111,
+							},
+							Var: &ast.ExprVariable{
+								Position: &position.Position{
+									StartLine: 4,
+									EndLine:   4,
+									StartPos:  109,
+									EndPos:    111,
+								},
+								Name: &ast.Identifier{
+									Position: &position.Position{
+										StartLine: 4,
+										EndLine:   4,
+										StartPos:  109,
+										EndPos:    111,
+									},
+									IdentifierTkn: &token.Token{
+										ID: token.T_VARIABLE,
+										Value: []byte("$b"),
+										Position: &position.Position{
+											StartLine: 4,
+											EndLine:   4,
+											StartPos:  109,
+											EndPos:    111,
+										},
+										FreeFloating: []*token.Token{
+											{
+												ID: token.T_WHITESPACE,
+												Value: []byte(" "),
+												Position: &position.Position{
+													StartLine: 4,
+													EndLine:   4,
+													StartPos:  108,
+													EndPos:    109,
+												},
+											},
+										},
+									},
+									Value: []byte("$b"),
+								},
+							},
+						},
+					},
+					UseCloseParenthesisTkn: &token.Token{
+						ID: token.ID(41),
+						Value: []byte(")"),
+						Position: &position.Position{
+							StartLine: 4,
+							EndLine:   4,
+							StartPos:  112,
+							EndPos:    113,
+						},
+						FreeFloating: []*token.Token{
+							{
+								ID: token.T_WHITESPACE,
+								Value: []byte(" "),
+								Position: &position.Position{
+									StartLine: 4,
+									EndLine:   4,
+									StartPos:  111,
+									EndPos:    112,
+								},
+							},
+						},
+					},
+					ColonTkn: &token.Token{
+						ID: token.ID(58),
+						Value: []byte(":"),
+						Position: &position.Position{
+							StartLine: 4,
+							EndLine:   4,
+							StartPos:  114,
+							EndPos:    115,
+						},
+						FreeFloating: []*token.Token{
+							{
+								ID: token.T_WHITESPACE,
+								Value: []byte(" "),
+								Position: &position.Position{
+									StartLine: 4,
+									EndLine:   4,
+									StartPos:  113,
+									EndPos:    114,
+								},
+							},
+						},
+					},
+					ReturnType: &ast.Name{
+						Position: &position.Position{
+							StartLine: 4,
+							EndLine:   4,
+							StartPos:  116,
+							EndPos:    119,
+						},
+						Parts: []ast.Vertex{
+							&ast.NamePart{
+								Position: &position.Position{
+									StartLine: 4,
+									EndLine:   4,
+									StartPos:  116,
+									EndPos:    119,
+								},
+								StringTkn: &token.Token{
+									ID: token.T_STRING,
+									Value: []byte("int"),
+									Position: &position.Position{
+										StartLine: 4,
+										EndLine:   4,
+										StartPos:  116,
+										EndPos:    119,
+									},
+									FreeFloating: []*token.Token{
+										{
+											ID: token.T_WHITESPACE,
+											Value: []byte(" "),
+											Position: &position.Position{
+												StartLine: 4,
+												EndLine:   4,
+												StartPos:  115,
+												EndPos:    116,
+											},
+										},
+									},
+								},
+								Value: []byte("int"),
+							},
+						},
+					},
+					OpenCurlyBracketTkn: &token.Token{
+						ID: token.ID(123),
+						Value: []byte("{"),
+						Position: &position.Position{
+							StartLine: 4,
+							EndLine:   4,
+							StartPos:  120,
+							EndPos:    121,
+						},
+						FreeFloating: []*token.Token{
+							{
+								ID: token.T_WHITESPACE,
+								Value: []byte(" "),
+								Position: &position.Position{
+									StartLine: 4,
+									EndLine:   4,
+									StartPos:  119,
+									EndPos:    120,
+								},
+							},
+						},
+					},
+					Stmts: []ast.Vertex{
+						&ast.StmtReturn{
+							Position: &position.Position{
+								StartLine: 4,
+								EndLine:   4,
+								StartPos:  122,
+								EndPos:    132,
+							},
+							ReturnTkn: &token.Token{
+								ID: token.T_RETURN,
+								Value: []byte("return"),
+								Position: &position.Position{
+									StartLine: 4,
+									EndLine:   4,
+									StartPos:  122,
+									EndPos:    128,
+								},
+								FreeFloating: []*token.Token{
+									{
+										ID: token.T_WHITESPACE,
+										Value: []byte(" "),
+										Position: &position.Position{
+											StartLine: 4,
+											EndLine:   4,
+											StartPos:  121,
+											EndPos:    122,
+										},
+									},
+								},
+							},
+							Expr: &ast.ExprVariable{
+								Position: &position.Position{
+									StartLine: 4,
+									EndLine:   4,
+									StartPos:  129,
+									EndPos:    131,
+								},
+								Name: &ast.Identifier{
+									Position: &position.Position{
+										StartLine: 4,
+										EndLine:   4,
+										StartPos:  129,
+										EndPos:    131,
+									},
+									IdentifierTkn: &token.Token{
+										ID: token.T_VARIABLE,
+										Value: []byte("$a"),
+										Position: &position.Position{
+											StartLine: 4,
+											EndLine:   4,
+											StartPos:  129,
+											EndPos:    131,
+										},
+										FreeFloating: []*token.Token{
+											{
+												ID: token.T_WHITESPACE,
+												Value: []byte(" "),
+												Position: &position.Position{
+													StartLine: 4,
+													EndLine:   4,
+													StartPos:  128,
+													EndPos:    129,
+												},
+											},
+										},
+									},
+									Value: []byte("$a"),
+								},
+							},
+							SemiColonTkn: &token.Token{
+								ID: token.ID(59),
+								Value: []byte(";"),
+								Position: &position.Position{
+									StartLine: 4,
+									EndLine:   4,
+									StartPos:  131,
+									EndPos:    132,
+								},
+							},
+						},
+					},
+					CloseCurlyBracketTkn: &token.Token{
+						ID: token.ID(125),
+						Value: []byte("}"),
+						Position: &position.Position{
+							StartLine: 4,
+							EndLine:   4,
+							StartPos:  133,
+							EndPos:    134,
+						},
+						FreeFloating: []*token.Token{
+							{
+								ID: token.T_WHITESPACE,
+								Value: []byte(" "),
+								Position: &position.Position{
+									StartLine: 4,
+									EndLine:   4,
+									StartPos:  132,
+									EndPos:    133,
+								},
+							},
+						},
+					},
+				},
+			},
+			SemiColonTkn: &token.Token{
+				ID: token.ID(59),
+				Value: []byte(";"),
+				Position: &position.Position{
+					StartLine: 4,
+					EndLine:   4,
+					StartPos:  134,
+					EndPos:    135,
+				},
+			},
+		},
+		&ast.StmtExpression{
+			Position: &position.Position{
+				StartLine: 5,
+				EndLine:   5,
+				StartPos:  136,
+				EndPos:    160,
+			},
+			Expr: &ast.ExprAssign{
+				Position: &position.Position{
+					StartLine: 5,
+					EndLine:   5,
+					StartPos:  136,
+					EndPos:    159,
+				},
+				Var: &ast.ExprVariable{
+					Position: &position.Position{
+						StartLine: 5,
+						EndLine:   5,
+						StartPos:  136,
+						EndPos:    142,
+					},
+					Name: &ast.Identifier{
+						Position: &position.Position{
+							StartLine: 5,
+							EndLine:   5,
+							StartPos:  136,
+							EndPos:    142,
+						},
+						IdentifierTkn: &token.Token{
+							ID: token.T_VARIABLE,
+							Value: []byte("$arrow"),
+							Position: &position.Position{
+								StartLine: 5,
+								EndLine:   5,
+								StartPos:  136,
+								EndPos:    142,
+							},
+							FreeFloating: []*token.Token{
+								{
+									ID: token.T_WHITESPACE,
+									Value: []byte("\n"),
+									Position: &position.Position{
+										StartLine: 4,
+										EndLine:   4,
+										StartPos:  135,
+										EndPos:    136,
+									},
+								},
+							},
+						},
+						Value: []byte("$arrow"),
+					},
+				},
+				EqualTkn: &token.Token{
+					ID: token.ID(61),
+					Value: []byte("="),
+					Position: &position.Position{
+						StartLine: 5,
+						EndLine:   5,
+						StartPos:  143,
+						EndPos:    144,
+					},
+					FreeFloating: []*token.Token{
+						{
+							ID: token.T_WHITESPACE,
+							Value: []byte(" "),
+							Position: &position.Position{
+								StartLine: 5,
+								EndLine:   5,
+								StartPos:  142,
+								EndPos:    143,
+							},
+						},
+					},
+				},
+				Expr: &ast.ExprArrowFunction{
+					Position: &position.Position{
+						StartLine: 5,
+						EndLine:   5,
+						StartPos:  145,
+						EndPos:    159,
+					},
+					AttrGroups: []ast.Vertex{
+						&ast.AttributeGroup{
+							Position: &position.Position{
+								StartLine: 5,
+								EndLine:   5,
+								StartPos:  145,
+								EndPos:    149,
+							},
+							OpenAttributeTkn: &token.Token{
+								ID: token.T_ATTRIBUTE,
+								Value: []byte("#["),
+								Position: &position.Position{
+									StartLine: 5,
+									EndLine:   5,
+									StartPos:  145,
+									EndPos:    147,
+								},
+								FreeFloating: []*token.Token{
+									{
+										ID: token.T_WHITESPACE,
+										Value: []byte(" "),
+										Position: &position.Position{
+											StartLine: 5,
+											EndLine:   5,
+											StartPos:  144,
+											EndPos:    145,
+										},
+									},
+								},
+							},
+							Attrs: []ast.Vertex{
+								&ast.Attribute{
+									Position: &position.Position{
+										StartLine: 5,
+										EndLine:   5,
+										StartPos:  147,
+										EndPos:    148,
+									},
+									Name: &ast.Name{
+										Position: &position.Position{
+											StartLine: 5,
+											EndLine:   5,
+											StartPos:  147,
+											EndPos:    148,
+										},
+										Parts: []ast.Vertex{
+											&ast.NamePart{
+												Position: &position.Position{
+													StartLine: 5,
+													EndLine:   5,
+													StartPos:  147,
+													EndPos:    148,
+												},
+												StringTkn: &token.Token{
+													ID: token.T_STRING,
+													Value: []byte("A"),
+													Position: &position.Position{
+														StartLine: 5,
+														EndLine:   5,
+														StartPos:  147,
+														EndPos:    148,
+													},
+												},
+												Value: []byte("A"),
+											},
+										},
+									},
+								},
+							},
+							CloseAttributeTkn: &token.Token{
+								ID: token.ID(93),
+								Value: []byte("]"),
+								Position: &position.Position{
+									StartLine: 5,
+									EndLine:   5,
+									StartPos:  148,
+									EndPos:    149,
+								},
+							},
+						},
+					},
+					FnTkn: &token.Token{
+						ID: token.T_FN,
+						Value: []byte("fn"),
+						Position: &position.Position{
+							StartLine: 5,
+							EndLine:   5,
+							StartPos:  150,
+							EndPos:    152,
+						},
+						FreeFloating: []*token.Token{
+							{
+								ID: token.T_WHITESPACE,
+								Value: []byte(" "),
+								Position: &position.Position{
+									StartLine: 5,
+									EndLine:   5,
+									StartPos:  149,
+									EndPos:    150,
+								},
+							},
+						},
+					},
+					OpenParenthesisTkn: &token.Token{
+						ID: token.ID(40),
+						Value: []byte("("),
+						Position: &position.Position{
+							StartLine: 5,
+							EndLine:   5,
+							StartPos:  152,
+							EndPos:    153,
+						},
+					},
+					CloseParenthesisTkn: &token.Token{
+						ID: token.ID(41),
+						Value: []byte(")"),
+						Position: &position.Position{
+							StartLine: 5,
+							EndLine:   5,
+							StartPos:  153,
+							EndPos:    154,
+						},
+					},
+					DoubleArrowTkn: &token.Token{
+						ID: token.T_DOUBLE_ARROW,
+						Value: []byte("=>"),
+						Position: &position.Position{
+							StartLine: 5,
+							EndLine:   5,
+							StartPos:  155,
+							EndPos:    157,
+						},
+						FreeFloating: []*token.Token{
+							{
+								ID: token.T_WHITESPACE,
+								Value: []byte(" "),
+								Position: &position.Position{
+									StartLine: 5,
+									EndLine:   5,
+									StartPos:  154,
+									EndPos:    155,
+								},
+							},
+						},
+					},
+					Expr: &ast.ScalarLnumber{
+						Position: &position.Position{
+							StartLine: 5,
+							EndLine:   5,
+							StartPos:  158,
+							EndPos:    159,
+						},
+						NumberTkn: &token.Token{
+							ID: token.T_LNUMBER,
+							Value: []byte("1"),
+							Position: &position.Position{
+								StartLine: 5,
+								EndLine:   5,
+								StartPos:  158,
+								EndPos:    159,
+							},
+							FreeFloating: []*token.Token{
+								{
+									ID: token.T_WHITESPACE,
+									Value: []byte(" "),
+									Position: &position.Position{
+										StartLine: 5,
+										EndLine:   5,
+										StartPos:  157,
+										EndPos:    158,
+									},
+								},
+							},
+						},
+						Value: []byte("1"),
+					},
+				},
+			},
+			SemiColonTkn: &token.Token{
+				ID: token.ID(59),
+				Value: []byte(";"),
+				Position: &position.Position{
+					StartLine: 5,
+					EndLine:   5,
+					StartPos:  159,
+					EndPos:    160,
+				},
+			},
+		},
+		&ast.StmtExpression{
+			Position: &position.Position{
+				StartLine: 6,
+				EndLine:   6,
+				StartPos:  161,
+				EndPos:    198,
+			},
+			Expr: &ast.ExprAssign{
+				Position: &position.Position{
+					StartLine: 6,
+					EndLine:   6,
+					StartPos:  161,
+					EndPos:    197,
+				},
+				Var: &ast.ExprVariable{
+					Position: &position.Position{
+						StartLine: 6,
+						EndLine:   6,
+						StartPos:  161,
+						EndPos:    173,
+					},
+					Name: &ast.Identifier{
+						Position: &position.Position{
+							StartLine: 6,
+							EndLine:   6,
+							StartPos:  161,
+							EndPos:    173,
+						},
+						IdentifierTkn: &token.Token{
+							ID: token.T_VARIABLE,
+							Value: []byte("$staticArrow"),
+							Position: &position.Position{
+								StartLine: 6,
+								EndLine:   6,
+								StartPos:  161,
+								EndPos:    173,
+							},
+							FreeFloating: []*token.Token{
+								{
+									ID: token.T_WHITESPACE,
+									Value: []byte("\n"),
+									Position: &position.Position{
+										StartLine: 5,
+										EndLine:   5,
+										StartPos:  160,
+										EndPos:    161,
+									},
+								},
+							},
+						},
+						Value: []byte("$staticArrow"),
+					},
+				},
+				EqualTkn: &token.Token{
+					ID: token.ID(61),
+					Value: []byte("="),
+					Position: &position.Position{
+						StartLine: 6,
+						EndLine:   6,
+						StartPos:  174,
+						EndPos:    175,
+					},
+					FreeFloating: []*token.Token{
+						{
+							ID: token.T_WHITESPACE,
+							Value: []byte(" "),
+							Position: &position.Position{
+								StartLine: 6,
+								EndLine:   6,
+								StartPos:  173,
+								EndPos:    174,
+							},
+						},
+					},
+				},
+				Expr: &ast.ExprArrowFunction{
+					Position: &position.Position{
+						StartLine: 6,
+						EndLine:   6,
+						StartPos:  176,
+						EndPos:    197,
+					},
+					AttrGroups: []ast.Vertex{
+						&ast.AttributeGroup{
+							Position: &position.Position{
+								StartLine: 6,
+								EndLine:   6,
+								StartPos:  176,
+								EndPos:    180,
+							},
+							OpenAttributeTkn: &token.Token{
+								ID: token.T_ATTRIBUTE,
+								Value: []byte("#["),
+								Position: &position.Position{
+									StartLine: 6,
+									EndLine:   6,
+									StartPos:  176,
+									EndPos:    178,
+								},
+								FreeFloating: []*token.Token{
+									{
+										ID: token.T_WHITESPACE,
+										Value: []byte(" "),
+										Position: &position.Position{
+											StartLine: 6,
+											EndLine:   6,
+											StartPos:  175,
+											EndPos:    176,
+										},
+									},
+								},
+							},
+							Attrs: []ast.Vertex{
+								&ast.Attribute{
+									Position: &position.Position{
+										StartLine: 6,
+										EndLine:   6,
+										StartPos:  178,
+										EndPos:    179,
+									},
+									Name: &ast.Name{
+										Position: &position.Position{
+											StartLine: 6,
+											EndLine:   6,
+											StartPos:  178,
+											EndPos:    179,
+										},
+										Parts: []ast.Vertex{
+											&ast.NamePart{
+												Position: &position.Position{
+													StartLine: 6,
+													EndLine:   6,
+													StartPos:  178,
+													EndPos:    179,
+												},
+												StringTkn: &token.Token{
+													ID: token.T_STRING,
+													Value: []byte("A"),
+													Position: &position.Position{
+														StartLine: 6,
+														EndLine:   6,
+														StartPos:  178,
+														EndPos:    179,
+													},
+												},
+												Value: []byte("A"),
+											},
+										},
+									},
+								},
+							},
+							CloseAttributeTkn: &token.Token{
+								ID: token.ID(93),
+								Value: []byte("]"),
+								Position: &position.Position{
+									StartLine: 6,
+									EndLine:   6,
+									StartPos:  179,
+									EndPos:    180,
+								},
+							},
+						},
+					},
+					StaticTkn: &token.Token{
+						ID: token.T_STATIC,
+						Value: []byte("static"),
+						Position: &position.Position{
+							StartLine: 6,
+							EndLine:   6,
+							StartPos:  181,
+							EndPos:    187,
+						},
+						FreeFloating: []*token.Token{
+							{
+								ID: token.T_WHITESPACE,
+								Value: []byte(" "),
+								Position: &position.Position{
+									StartLine: 6,
+									EndLine:   6,
+									StartPos:  180,
+									EndPos:    181,
+								},
+							},
+						},
+					},
+					FnTkn: &token.Token{
+						ID: token.T_FN,
+						Value: []byte("fn"),
+						Position: &position.Position{
+							StartLine: 6,
+							EndLine:   6,
+							StartPos:  188,
+							EndPos:    190,
+						},
+						FreeFloating: []*token.Token{
+							{
+								ID: token.T_WHITESPACE,
+								Value: []byte(" "),
+								Position: &position.Position{
+									StartLine: 6,
+									EndLine:   6,
+									StartPos:  187,
+									EndPos:    188,
+								},
+							},
+						},
+					},
+					OpenParenthesisTkn: &token.Token{
+						ID: token.ID(40),
+						Value: []byte("("),
+						Position: &position.Position{
+							StartLine: 6,
+							EndLine:   6,
+							StartPos:  190,
+							EndPos:    191,
+						},
+					},
+					CloseParenthesisTkn: &token.Token{
+						ID: token.ID(41),
+						Value: []byte(")"),
+						Position: &position.Position{
+							StartLine: 6,
+							EndLine:   6,
+							StartPos:  191,
+							EndPos:    192,
+						},
+					},
+					DoubleArrowTkn: &token.Token{
+						ID: token.T_DOUBLE_ARROW,
+						Value: []byte("=>"),
+						Position: &position.Position{
+							StartLine: 6,
+							EndLine:   6,
+							StartPos:  193,
+							EndPos:    195,
+						},
+						FreeFloating: []*token.Token{
+							{
+								ID: token.T_WHITESPACE,
+								Value: []byte(" "),
+								Position: &position.Position{
+									StartLine: 6,
+									EndLine:   6,
+									StartPos:  192,
+									EndPos:    193,
+								},
+							},
+						},
+					},
+					Expr: &ast.ScalarLnumber{
+						Position: &position.Position{
+							StartLine: 6,
+							EndLine:   6,
+							StartPos:  196,
+							EndPos:    197,
+						},
+						NumberTkn: &token.Token{
+							ID: token.T_LNUMBER,
+							Value: []byte("1"),
+							Position: &position.Position{
+								StartLine: 6,
+								EndLine:   6,
+								StartPos:  196,
+								EndPos:    197,
+							},
+							FreeFloating: []*token.Token{
+								{
+									ID: token.T_WHITESPACE,
+									Value: []byte(" "),
+									Position: &position.Position{
+										StartLine: 6,
+										EndLine:   6,
+										StartPos:  195,
+										EndPos:    196,
+									},
+								},
+							},
+						},
+						Value: []byte("1"),
+					},
+				},
+			},
+			SemiColonTkn: &token.Token{
+				ID: token.ID(59),
+				Value: []byte(";"),
+				Position: &position.Position{
+					StartLine: 6,
+					EndLine:   6,
+					StartPos:  197,
+					EndPos:    198,
+				},
+			},
+		},
+		&ast.StmtExpression{
+			Position: &position.Position{
+				StartLine: 7,
+				EndLine:   7,
+				StartPos:  199,
+				EndPos:    249,
+			},
+			Expr: &ast.ExprFunctionCall{
+				Position: &position.Position{
+					StartLine: 7,
+					EndLine:   7,
+					StartPos:  199,
+					EndPos:    248,
+				},
+				Function: &ast.Name{
+					Position: &position.Position{
+						StartLine: 7,
+						EndLine:   7,
+						StartPos:  199,
+						EndPos:    208,
+					},
+					Parts: []ast.Vertex{
+						&ast.NamePart{
+							Position: &position.Position{
+								StartLine: 7,
+								EndLine:   7,
+								StartPos:  199,
+								EndPos:    208,
+							},
+							StringTkn: &token.Token{
+								ID: token.T_STRING,
+								Value: []byte("array_map"),
+								Position: &position.Position{
+									StartLine: 7,
+									EndLine:   7,
+									StartPos:  199,
+									EndPos:    208,
+								},
+								FreeFloating: []*token.Token{
+									{
+										ID: token.T_WHITESPACE,
+										Value: []byte("\n"),
+										Position: &position.Position{
+											StartLine: 6,
+											EndLine:   6,
+											StartPos:  198,
+											EndPos:    199,
+										},
+									},
+								},
+							},
+							Value: []byte("array_map"),
+						},
+					},
+				},
+				OpenParenthesisTkn: &token.Token{
+					ID: token.ID(40),
+					Value: []byte("("),
+					Position: &position.Position{
+						StartLine: 7,
+						EndLine:   7,
+						StartPos:  208,
+						EndPos:    209,
+					},
+				},
+				Args: []ast.Vertex{
+					&ast.Argument{
+						Position: &position.Position{
+							StartLine: 7,
+							EndLine:   7,
+							StartPos:  209,
+							EndPos:    239,
+						},
+						Expr: &ast.ExprArrowFunction{
+							Position: &position.Position{
+								StartLine: 7,
+								EndLine:   7,
+								StartPos:  209,
+								EndPos:    239,
+							},
+							AttrGroups: []ast.Vertex{
+								&ast.AttributeGroup{
+									Position: &position.Position{
+										StartLine: 7,
+										EndLine:   7,
+										StartPos:  209,
+										EndPos:    216,
+									},
+									OpenAttributeTkn: &token.Token{
+										ID: token.T_ATTRIBUTE,
+										Value: []byte("#["),
+										Position: &position.Position{
+											StartLine: 7,
+											EndLine:   7,
+											StartPos:  209,
+											EndPos:    211,
+										},
+									},
+									Attrs: []ast.Vertex{
+										&ast.Attribute{
+											Position: &position.Position{
+												StartLine: 7,
+												EndLine:   7,
+												StartPos:  211,
+												EndPos:    215,
+											},
+											Name: &ast.Name{
+												Position: &position.Position{
+													StartLine: 7,
+													EndLine:   7,
+													StartPos:  211,
+													EndPos:    215,
+												},
+												Parts: []ast.Vertex{
+													&ast.NamePart{
+														Position: &position.Position{
+															StartLine: 7,
+															EndLine:   7,
+															StartPos:  211,
+															EndPos:    215,
+														},
+														StringTkn: &token.Token{
+															ID: token.T_STRING,
+															Value: []byte("Pure"),
+															Position: &position.Position{
+																StartLine: 7,
+																EndLine:   7,
+																StartPos:  211,
+																EndPos:    215,
+															},
+														},
+														Value: []byte("Pure"),
+													},
+												},
+											},
+										},
+									},
+									CloseAttributeTkn: &token.Token{
+										ID: token.ID(93),
+										Value: []byte("]"),
+										Position: &position.Position{
+											StartLine: 7,
+											EndLine:   7,
+											StartPos:  215,
+											EndPos:    216,
+										},
+									},
+								},
+							},
+							FnTkn: &token.Token{
+								ID: token.T_FN,
+								Value: []byte("fn"),
+								Position: &position.Position{
+									StartLine: 7,
+									EndLine:   7,
+									StartPos:  217,
+									EndPos:    219,
+								},
+								FreeFloating: []*token.Token{
+									{
+										ID: token.T_WHITESPACE,
+										Value: []byte(" "),
+										Position: &position.Position{
+											StartLine: 7,
+											EndLine:   7,
+											StartPos:  216,
+											EndPos:    217,
+										},
+									},
+								},
+							},
+							OpenParenthesisTkn: &token.Token{
+								ID: token.ID(40),
+								Value: []byte("("),
+								Position: &position.Position{
+									StartLine: 7,
+									EndLine:   7,
+									StartPos:  219,
+									EndPos:    220,
+								},
+							},
+							Params: []ast.Vertex{
+								&ast.Parameter{
+									Position: &position.Position{
+										StartLine: 7,
+										EndLine:   7,
+										StartPos:  220,
+										EndPos:    225,
+									},
+									Var: &ast.ExprVariable{
+										Position: &position.Position{
+											StartLine: 7,
+											EndLine:   7,
+											StartPos:  220,
+											EndPos:    225,
+										},
+										Name: &ast.Identifier{
+											Position: &position.Position{
+												StartLine: 7,
+												EndLine:   7,
+												StartPos:  220,
+												EndPos:    225,
+											},
+											IdentifierTkn: &token.Token{
+												ID: token.T_VARIABLE,
+												Value: []byte("$item"),
+												Position: &position.Position{
+													StartLine: 7,
+													EndLine:   7,
+													StartPos:  220,
+													EndPos:    225,
+												},
+											},
+											Value: []byte("$item"),
+										},
+									},
+								},
+							},
+							CloseParenthesisTkn: &token.Token{
+								ID: token.ID(41),
+								Value: []byte(")"),
+								Position: &position.Position{
+									StartLine: 7,
+									EndLine:   7,
+									StartPos:  225,
+									EndPos:    226,
+								},
+							},
+							DoubleArrowTkn: &token.Token{
+								ID: token.T_DOUBLE_ARROW,
+								Value: []byte("=>"),
+								Position: &position.Position{
+									StartLine: 7,
+									EndLine:   7,
+									StartPos:  227,
+									EndPos:    229,
+								},
+								FreeFloating: []*token.Token{
+									{
+										ID: token.T_WHITESPACE,
+										Value: []byte(" "),
+										Position: &position.Position{
+											StartLine: 7,
+											EndLine:   7,
+											StartPos:  226,
+											EndPos:    227,
+										},
+									},
+								},
+							},
+							Expr: &ast.ExprBinaryMul{
+								Position: &position.Position{
+									StartLine: 7,
+									EndLine:   7,
+									StartPos:  230,
+									EndPos:    239,
+								},
+								Left: &ast.ExprVariable{
+									Position: &position.Position{
+										StartLine: 7,
+										EndLine:   7,
+										StartPos:  230,
+										EndPos:    235,
+									},
+									Name: &ast.Identifier{
+										Position: &position.Position{
+											StartLine: 7,
+											EndLine:   7,
+											StartPos:  230,
+											EndPos:    235,
+										},
+										IdentifierTkn: &token.Token{
+											ID: token.T_VARIABLE,
+											Value: []byte("$item"),
+											Position: &position.Position{
+												StartLine: 7,
+												EndLine:   7,
+												StartPos:  230,
+												EndPos:    235,
+											},
+											FreeFloating: []*token.Token{
+												{
+													ID: token.T_WHITESPACE,
+													Value: []byte(" "),
+													Position: &position.Position{
+														StartLine: 7,
+														EndLine:   7,
+														StartPos:  229,
+														EndPos:    230,
+													},
+												},
+											},
+										},
+										Value: []byte("$item"),
+									},
+								},
+								OpTkn: &token.Token{
+									ID: token.ID(42),
+									Value: []byte("*"),
+									Position: &position.Position{
+										StartLine: 7,
+										EndLine:   7,
+										StartPos:  236,
+										EndPos:    237,
+									},
+									FreeFloating: []*token.Token{
+										{
+											ID: token.T_WHITESPACE,
+											Value: []byte(" "),
+											Position: &position.Position{
+												StartLine: 7,
+												EndLine:   7,
+												StartPos:  235,
+												EndPos:    236,
+											},
+										},
+									},
+								},
+								Right: &ast.ScalarLnumber{
+									Position: &position.Position{
+										StartLine: 7,
+										EndLine:   7,
+										StartPos:  238,
+										EndPos:    239,
+									},
+									NumberTkn: &token.Token{
+										ID: token.T_LNUMBER,
+										Value: []byte("2"),
+										Position: &position.Position{
+											StartLine: 7,
+											EndLine:   7,
+											StartPos:  238,
+											EndPos:    239,
+										},
+										FreeFloating: []*token.Token{
+											{
+												ID: token.T_WHITESPACE,
+												Value: []byte(" "),
+												Position: &position.Position{
+													StartLine: 7,
+													EndLine:   7,
+													StartPos:  237,
+													EndPos:    238,
+												},
+											},
+										},
+									},
+									Value: []byte("2"),
+								},
+							},
+						},
+					},
+					&ast.Argument{
+						Position: &position.Position{
+							StartLine: 7,
+							EndLine:   7,
+							StartPos:  241,
+							EndPos:    247,
+						},
+						Expr: &ast.ExprVariable{
+							Position: &position.Position{
+								StartLine: 7,
+								EndLine:   7,
+								StartPos:  241,
+								EndPos:    247,
+							},
+							Name: &ast.Identifier{
+								Position: &position.Position{
+									StartLine: 7,
+									EndLine:   7,
+									StartPos:  241,
+									EndPos:    247,
+								},
+								IdentifierTkn: &token.Token{
+									ID: token.T_VARIABLE,
+									Value: []byte("$items"),
+									Position: &position.Position{
+										StartLine: 7,
+										EndLine:   7,
+										StartPos:  241,
+										EndPos:    247,
+									},
+									FreeFloating: []*token.Token{
+										{
+											ID: token.T_WHITESPACE,
+											Value: []byte(" "),
+											Position: &position.Position{
+												StartLine: 7,
+												EndLine:   7,
+												StartPos:  240,
+												EndPos:    241,
+											},
+										},
+									},
+								},
+								Value: []byte("$items"),
+							},
+						},
+					},
+				},
+				SeparatorTkns: []*token.Token{
+					{
+						ID: token.ID(44),
+						Value: []byte(","),
+						Position: &position.Position{
+							StartLine: 7,
+							EndLine:   7,
+							StartPos:  239,
+							EndPos:    240,
+						},
+					},
+				},
+				CloseParenthesisTkn: &token.Token{
+					ID: token.ID(41),
+					Value: []byte(")"),
+					Position: &position.Position{
+						StartLine: 7,
+						EndLine:   7,
+						StartPos:  247,
+						EndPos:    248,
+					},
+				},
+			},
+			SemiColonTkn: &token.Token{
+				ID: token.ID(59),
+				Value: []byte(";"),
+				Position: &position.Position{
+					StartLine: 7,
+					EndLine:   7,
+					StartPos:  248,
+					EndPos:    249,
+				},
+			},
+		},
+		&ast.StmtFunction{
+			Position: &position.Position{
+				StartLine: 9,
+				EndLine:   9,
+				StartPos:  303,
+				EndPos:    320,
+			},
+			AttrGroups: []ast.Vertex{
+				&ast.AttributeGroup{
+					Position: &position.Position{
+						StartLine: 8,
+						EndLine:   8,
+						StartPos:  250,
+						EndPos:    302,
+					},
+					OpenAttributeTkn: &token.Token{
+						ID: token.T_ATTRIBUTE,
+						Value: []byte("#["),
+						Position: &position.Position{
+							StartLine: 8,
+							EndLine:   8,
+							StartPos:  250,
+							EndPos:    252,
+						},
+						FreeFloating: []*token.Token{
+							{
+								ID: token.T_WHITESPACE,
+								Value: []byte("\n"),
+								Position: &position.Position{
+									StartLine: 7,
+									EndLine:   7,
+									StartPos:  249,
+									EndPos:    250,
+								},
+							},
+						},
+					},
+					Attrs: []ast.Vertex{
+						&ast.Attribute{
+							Position: &position.Position{
+								StartLine: 8,
+								EndLine:   8,
+								StartPos:  252,
+								EndPos:    301,
+							},
+							Name: &ast.Name{
+								Position: &position.Position{
+									StartLine: 8,
+									EndLine:   8,
+									StartPos:  252,
+									EndPos:    261,
+								},
+								Parts: []ast.Vertex{
+									&ast.NamePart{
+										Position: &position.Position{
+											StartLine: 8,
+											EndLine:   8,
+											StartPos:  252,
+											EndPos:    261,
+										},
+										StringTkn: &token.Token{
+											ID: token.T_STRING,
+											Value: []byte("Attribute"),
+											Position: &position.Position{
+												StartLine: 8,
+												EndLine:   8,
+												StartPos:  252,
+												EndPos:    261,
+											},
+										},
+										Value: []byte("Attribute"),
+									},
+								},
+							},
+							OpenParenthesisTkn: &token.Token{
+								ID: token.ID(40),
+								Value: []byte("("),
+								Position: &position.Position{
+									StartLine: 8,
+									EndLine:   8,
+									StartPos:  261,
+									EndPos:    262,
+								},
+							},
+							Args: []ast.Vertex{
+								&ast.Argument{
+									Position: &position.Position{
+										StartLine: 8,
+										EndLine:   8,
+										StartPos:  262,
+										EndPos:    300,
+									},
+									Name: &ast.Identifier{
+										Position: &position.Position{
+											StartLine: 8,
+											EndLine:   8,
+											StartPos:  262,
+											EndPos:    270,
+										},
+										IdentifierTkn: &token.Token{
+											ID: token.T_STRING,
+											Value: []byte("callback"),
+											Position: &position.Position{
+												StartLine: 8,
+												EndLine:   8,
+												StartPos:  262,
+												EndPos:    270,
+											},
+										},
+										Value: []byte("callback"),
+									},
+									ColonTkn: &token.Token{
+										ID: token.ID(58),
+										Value: []byte(":"),
+										Position: &position.Position{
+											StartLine: 8,
+											EndLine:   8,
+											StartPos:  270,
+											EndPos:    271,
+										},
+									},
+									Expr: &ast.ExprArrowFunction{
+										Position: &position.Position{
+											StartLine: 8,
+											EndLine:   8,
+											StartPos:  272,
+											EndPos:    300,
+										},
+										AttrGroups: []ast.Vertex{
+											&ast.AttributeGroup{
+												Position: &position.Position{
+													StartLine: 8,
+													EndLine:   8,
+													StartPos:  272,
+													EndPos:    280,
+												},
+												OpenAttributeTkn: &token.Token{
+													ID: token.T_ATTRIBUTE,
+													Value: []byte("#["),
+													Position: &position.Position{
+														StartLine: 8,
+														EndLine:   8,
+														StartPos:  272,
+														EndPos:    274,
+													},
+													FreeFloating: []*token.Token{
+														{
+															ID: token.T_WHITESPACE,
+															Value: []byte(" "),
+															Position: &position.Position{
+																StartLine: 8,
+																EndLine:   8,
+																StartPos:  271,
+																EndPos:    272,
+															},
+														},
+													},
+												},
+												Attrs: []ast.Vertex{
+													&ast.Attribute{
+														Position: &position.Position{
+															StartLine: 8,
+															EndLine:   8,
+															StartPos:  274,
+															EndPos:    279,
+														},
+														Name: &ast.Name{
+															Position: &position.Position{
+																StartLine: 8,
+																EndLine:   8,
+																StartPos:  274,
+																EndPos:    279,
+															},
+															Parts: []ast.Vertex{
+																&ast.NamePart{
+																	Position: &position.Position{
+																		StartLine: 8,
+																		EndLine:   8,
+																		StartPos:  274,
+																		EndPos:    279,
+																	},
+																	StringTkn: &token.Token{
+																		ID: token.T_STRING,
+																		Value: []byte("Inner"),
+																		Position: &position.Position{
+																			StartLine: 8,
+																			EndLine:   8,
+																			StartPos:  274,
+																			EndPos:    279,
+																		},
+																	},
+																	Value: []byte("Inner"),
+																},
+															},
+														},
+													},
+												},
+												CloseAttributeTkn: &token.Token{
+													ID: token.ID(93),
+													Value: []byte("]"),
+													Position: &position.Position{
+														StartLine: 8,
+														EndLine:   8,
+														StartPos:  279,
+														EndPos:    280,
+													},
+												},
+											},
+										},
+										StaticTkn: &token.Token{
+											ID: token.T_STATIC,
+											Value: []byte("static"),
+											Position: &position.Position{
+												StartLine: 8,
+												EndLine:   8,
+												StartPos:  281,
+												EndPos:    287,
+											},
+											FreeFloating: []*token.Token{
+												{
+													ID: token.T_WHITESPACE,
+													Value: []byte(" "),
+													Position: &position.Position{
+														StartLine: 8,
+														EndLine:   8,
+														StartPos:  280,
+														EndPos:    281,
+													},
+												},
+											},
+										},
+										FnTkn: &token.Token{
+											ID: token.T_FN,
+											Value: []byte("fn"),
+											Position: &position.Position{
+												StartLine: 8,
+												EndLine:   8,
+												StartPos:  288,
+												EndPos:    290,
+											},
+											FreeFloating: []*token.Token{
+												{
+													ID: token.T_WHITESPACE,
+													Value: []byte(" "),
+													Position: &position.Position{
+														StartLine: 8,
+														EndLine:   8,
+														StartPos:  287,
+														EndPos:    288,
+													},
+												},
+											},
+										},
+										OpenParenthesisTkn: &token.Token{
+											ID: token.ID(40),
+											Value: []byte("("),
+											Position: &position.Position{
+												StartLine: 8,
+												EndLine:   8,
+												StartPos:  290,
+												EndPos:    291,
+											},
+										},
+										CloseParenthesisTkn: &token.Token{
+											ID: token.ID(41),
+											Value: []byte(")"),
+											Position: &position.Position{
+												StartLine: 8,
+												EndLine:   8,
+												StartPos:  291,
+												EndPos:    292,
+											},
+										},
+										DoubleArrowTkn: &token.Token{
+											ID: token.T_DOUBLE_ARROW,
+											Value: []byte("=>"),
+											Position: &position.Position{
+												StartLine: 8,
+												EndLine:   8,
+												StartPos:  293,
+												EndPos:    295,
+											},
+											FreeFloating: []*token.Token{
+												{
+													ID: token.T_WHITESPACE,
+													Value: []byte(" "),
+													Position: &position.Position{
+														StartLine: 8,
+														EndLine:   8,
+														StartPos:  292,
+														EndPos:    293,
+													},
+												},
+											},
+										},
+										Expr: &ast.ExprConstFetch{
+											Position: &position.Position{
+												StartLine: 8,
+												EndLine:   8,
+												StartPos:  296,
+												EndPos:    300,
+											},
+											Const: &ast.Name{
+												Position: &position.Position{
+													StartLine: 8,
+													EndLine:   8,
+													StartPos:  296,
+													EndPos:    300,
+												},
+												Parts: []ast.Vertex{
+													&ast.NamePart{
+														Position: &position.Position{
+															StartLine: 8,
+															EndLine:   8,
+															StartPos:  296,
+															EndPos:    300,
+														},
+														StringTkn: &token.Token{
+															ID: token.T_STRING,
+															Value: []byte("null"),
+															Position: &position.Position{
+																StartLine: 8,
+																EndLine:   8,
+																StartPos:  296,
+																EndPos:    300,
+															},
+															FreeFloating: []*token.Token{
+																{
+																	ID: token.T_WHITESPACE,
+																	Value: []byte(" "),
+																	Position: &position.Position{
+																		StartLine: 8,
+																		EndLine:   8,
+																		StartPos:  295,
+																		EndPos:    296,
+																	},
+																},
+															},
+														},
+														Value: []byte("null"),
+													},
+												},
+											},
+										},
+									},
+								},
+							},
+							CloseParenthesisTkn: &token.Token{
+								ID: token.ID(41),
+								Value: []byte(")"),
+								Position: &position.Position{
+									StartLine: 8,
+									EndLine:   8,
+									StartPos:  300,
+									EndPos:    301,
+								},
+							},
+						},
+					},
+					CloseAttributeTkn: &token.Token{
+						ID: token.ID(93),
+						Value: []byte("]"),
+						Position: &position.Position{
+							StartLine: 8,
+							EndLine:   8,
+							StartPos:  301,
+							EndPos:    302,
+						},
+					},
+				},
+			},
+			FunctionTkn: &token.Token{
+				ID: token.T_FUNCTION,
+				Value: []byte("function"),
+				Position: &position.Position{
+					StartLine: 9,
+					EndLine:   9,
+					StartPos:  303,
+					EndPos:    311,
+				},
+				FreeFloating: []*token.Token{
+					{
+						ID: token.T_WHITESPACE,
+						Value: []byte("\n"),
+						Position: &position.Position{
+							StartLine: 8,
+							EndLine:   8,
+							StartPos:  302,
+							EndPos:    303,
+						},
+					},
+				},
+			},
+			Name: &ast.Identifier{
+				Position: &position.Position{
+					StartLine: 9,
+					EndLine:   9,
+					StartPos:  312,
+					EndPos:    315,
+				},
+				IdentifierTkn: &token.Token{
+					ID: token.T_STRING,
+					Value: []byte("foo"),
+					Position: &position.Position{
+						StartLine: 9,
+						EndLine:   9,
+						StartPos:  312,
+						EndPos:    315,
+					},
+					FreeFloating: []*token.Token{
+						{
+							ID: token.T_WHITESPACE,
+							Value: []byte(" "),
+							Position: &position.Position{
+								StartLine: 9,
+								EndLine:   9,
+								StartPos:  311,
+								EndPos:    312,
+							},
+						},
+					},
+				},
+				Value: []byte("foo"),
+			},
+			OpenParenthesisTkn: &token.Token{
+				ID: token.ID(40),
+				Value: []byte("("),
+				Position: &position.Position{
+					StartLine: 9,
+					EndLine:   9,
+					StartPos:  315,
+					EndPos:    316,
+				},
+			},
+			CloseParenthesisTkn: &token.Token{
+				ID: token.ID(41),
+				Value: []byte(")"),
+				Position: &position.Position{
+					StartLine: 9,
+					EndLine:   9,
+					StartPos:  316,
+					EndPos:    317,
+				},
+			},
+			OpenCurlyBracketTkn: &token.Token{
+				ID: token.ID(123),
+				Value: []byte("{"),
+				Position: &position.Position{
+					StartLine: 9,
+					EndLine:   9,
+					StartPos:  318,
+					EndPos:    319,
+				},
+				FreeFloating: []*token.Token{
+					{
+						ID: token.T_WHITESPACE,
+						Value: []byte(" "),
+						Position: &position.Position{
+							StartLine: 9,
+							EndLine:   9,
+							StartPos:  317,
+							EndPos:    318,
+						},
+					},
+				},
+			},
+			Stmts: []ast.Vertex{},
+			CloseCurlyBracketTkn: &token.Token{
+				ID: token.ID(125),
+				Value: []byte("}"),
+				Position: &position.Position{
+					StartLine: 9,
+					EndLine:   9,
+					StartPos:  319,
+					EndPos:    320,
+				},
+			},
+		},
+	},
+	EndTkn: &token.Token{
+		FreeFloating: []*token.Token{
+			{
+				ID: token.T_WHITESPACE,
+				Value: []byte("\n"),
+				Position: &position.Position{
+					StartLine: 9,
+					EndLine:   9,
+					StartPos:  320,
+					EndPos:    321,
+				},
+			},
+		},
+	},
+},

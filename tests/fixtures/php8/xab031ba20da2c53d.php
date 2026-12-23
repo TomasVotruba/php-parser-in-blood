@@ -1,0 +1,1 @@
+<? __halt_compiler();

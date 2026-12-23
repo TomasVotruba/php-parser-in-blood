@@ -1,0 +1,14 @@
+namespace php_parser
+
+/// Root node (absent only when the parser could not recover) and every lexer
+/// and parser error, in the order they were reported.
+pub struct ParseResult {
+    pub tree: Tree
+    pub root: Option<u32>
+    pub errors: Vec<ParseError>
+}
+
+/// Parse `src` with the grammar of `version`; PHP 8.0 and later.
+pub fn parse(move src: Vec<u8>, version: Version) -> ParseResult {
+    php8_parse(move src, version)
+}

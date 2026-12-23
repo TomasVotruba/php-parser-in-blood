@@ -1,0 +1,1 @@
+<?php $pairs = [&$first, 'key' => &$second];

@@ -1,0 +1,3 @@
+<? <<<LBL
+test $var
+LBL;

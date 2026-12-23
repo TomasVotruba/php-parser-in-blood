@@ -1,0 +1,1 @@
+<?php return $this::{'PREFIX_' . $name};

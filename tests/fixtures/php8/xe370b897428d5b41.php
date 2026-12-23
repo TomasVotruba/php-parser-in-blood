@@ -1,0 +1,1 @@
+<? use const Foo\{Bar, Baz};

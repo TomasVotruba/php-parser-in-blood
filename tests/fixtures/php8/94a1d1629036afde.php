@@ -1,0 +1,1 @@
+<?php $object = new ($prefix . 'Handler')($config);

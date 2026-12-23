@@ -1,0 +1,1 @@
+<?php $x = $c ? throw new E() : $y;

@@ -1,0 +1,1 @@
+<?php class A { public A\B|C|null $x; }

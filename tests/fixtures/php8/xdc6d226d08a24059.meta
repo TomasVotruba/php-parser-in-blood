@@ -1,0 +1,10 @@
+version: 8.4
+error: 3 3 25 26 "syntax error: unexpected T_NS_SEPARATOR, expecting T_STRING or T_NAME_RELATIVE or T_NAME_QUALIFIED or T_NAME_FULLY_QUALIFIED"
+error: 4 4 57 58 "syntax error: unexpected '{', expecting ';' or ','"
+error: 5 5 81 82 "syntax error: unexpected '{', expecting ';' or ','"
+error: 6 6 95 97 "syntax error: unexpected T_AS"
+error: 7 7 114 123 "syntax error: unexpected T_INSTEADOF"
+error: 8 8 142 144 "syntax error: unexpected T_AS"
+error: 9 9 166 168 "syntax error: unexpected T_AS"
+error: 10 10 184 186 "syntax error: unexpected T_AS"
+error: 12 12 196 197 "syntax error: unexpected '}'"

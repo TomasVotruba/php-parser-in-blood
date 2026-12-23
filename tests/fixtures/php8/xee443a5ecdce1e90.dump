@@ -1,0 +1,86 @@
+&ast.Root{
+	Position: &position.Position{
+		StartLine: 2,
+		EndLine:   -1,
+		StartPos:  5,
+		EndPos:    -1,
+	},
+	Stmts: []ast.Vertex{
+		&ast.StmtTry{
+			Position: &position.Position{
+				StartLine: 2,
+				EndLine:   -1,
+				StartPos:  5,
+				EndPos:    -1,
+			},
+			TryTkn: &token.Token{
+				ID: token.T_TRY,
+				Value: []byte("try"),
+				Position: &position.Position{
+					StartLine: 2,
+					EndLine:   2,
+					StartPos:  5,
+					EndPos:    8,
+				},
+				FreeFloating: []*token.Token{
+					{
+						ID: token.T_OPEN_TAG,
+						Value: []byte("<?"),
+						Position: &position.Position{
+							StartLine: 1,
+							EndLine:   1,
+							StartPos:  0,
+							EndPos:    2,
+						},
+					},
+					{
+						ID: token.T_WHITESPACE,
+						Value: []byte("\n\t\t"),
+						Position: &position.Position{
+							StartLine: 1,
+							EndLine:   2,
+							StartPos:  2,
+							EndPos:    5,
+						},
+					},
+				},
+			},
+			OpenCurlyBracketTkn: &token.Token{
+				ID: token.ID(123),
+				Value: []byte("{"),
+				Position: &position.Position{
+					StartLine: 2,
+					EndLine:   2,
+					StartPos:  9,
+					EndPos:    10,
+				},
+				FreeFloating: []*token.Token{
+					{
+						ID: token.T_WHITESPACE,
+						Value: []byte(" "),
+						Position: &position.Position{
+							StartLine: 2,
+							EndLine:   2,
+							StartPos:  8,
+							EndPos:    9,
+						},
+					},
+				},
+			},
+			Stmts: []ast.Vertex{},
+			CloseCurlyBracketTkn: &token.Token{
+				ID: token.ID(125),
+				Value: []byte("}"),
+				Position: &position.Position{
+					StartLine: 2,
+					EndLine:   2,
+					StartPos:  10,
+					EndPos:    11,
+				},
+			},
+			Catches: []ast.Vertex{},
+		},
+	},
+	EndTkn: &token.Token{
+	},
+},

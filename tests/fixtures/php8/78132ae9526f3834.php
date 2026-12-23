@@ -1,0 +1,1 @@
+<?php class A { #[Route] public function index() {} }

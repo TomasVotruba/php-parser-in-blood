@@ -1,0 +1,1 @@
+<?php for ($i = 0; $i < 3; (void) $i++, (void) tick()) {}

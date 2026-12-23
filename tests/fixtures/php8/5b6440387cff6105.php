@@ -1,0 +1,1 @@
+<?php #[Serializable] enum Suit { #[Deprecated] case Hearts; }

@@ -1,0 +1,1 @@
+<?php class A { public readonly int $x; }

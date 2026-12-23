@@ -1,0 +1,1 @@
+<?php $object->format(?, 'Y-m-d');

@@ -1,0 +1,1 @@
+<?php return Status::{$name};

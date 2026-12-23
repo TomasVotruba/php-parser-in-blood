@@ -1,0 +1,1 @@
+<?php $constant = new Request()::METHOD_GET;

@@ -1,0 +1,3 @@
+version: 8.4
+error: 13 13 215 216 "syntax error: unexpected '{'"
+error: 337 337 5581 5582 "syntax error: unexpected '{'"

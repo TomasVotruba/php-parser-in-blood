@@ -1,0 +1,1 @@
+<?php new Filesystem()->remove($paths);

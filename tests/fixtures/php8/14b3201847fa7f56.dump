@@ -1,0 +1,59 @@
+&ast.Root{
+	Position: &position.Position{
+		StartLine: 1,
+		EndLine:   1,
+		StartPos:  8,
+		EndPos:    12,
+	},
+	Stmts: []ast.Vertex{
+		&ast.StmtStmtList{
+			Position: &position.Position{
+				StartLine: 1,
+				EndLine:   1,
+				StartPos:  8,
+				EndPos:    11,
+			},
+			OpenCurlyBracketTkn: &token.Token{
+				ID: token.ID(123),
+				Value: []byte("{"),
+				Position: &position.Position{
+					StartLine: 1,
+					EndLine:   1,
+					StartPos:  8,
+					EndPos:    9,
+				},
+			},
+			Stmts: []ast.Vertex{},
+			CloseCurlyBracketTkn: &token.Token{
+				ID: token.ID(125),
+				Value: []byte("}"),
+				Position: &position.Position{
+					StartLine: 1,
+					EndLine:   1,
+					StartPos:  10,
+					EndPos:    11,
+				},
+			},
+		},
+		&ast.StmtNop{
+			Position: &position.Position{
+				StartLine: 1,
+				EndLine:   1,
+				StartPos:  11,
+				EndPos:    12,
+			},
+			SemiColonTkn: &token.Token{
+				ID: token.ID(59),
+				Value: []byte(";"),
+				Position: &position.Position{
+					StartLine: 1,
+					EndLine:   1,
+					StartPos:  11,
+					EndPos:    12,
+				},
+			},
+		},
+	},
+	EndTkn: &token.Token{
+	},
+},

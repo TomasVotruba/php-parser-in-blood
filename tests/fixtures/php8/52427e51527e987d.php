@@ -1,0 +1,1 @@
+<?php $value = $input ?? throw new InvalidArgumentException();

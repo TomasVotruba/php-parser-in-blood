@@ -1,0 +1,1 @@
+<?php echo static::VALUE;

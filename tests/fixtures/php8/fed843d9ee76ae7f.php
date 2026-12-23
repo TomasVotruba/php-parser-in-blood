@@ -1,0 +1,1 @@
+<?php return (new (static::getModel()))->newQuery();

@@ -1,0 +1,1 @@
+<?php class A { private MockObject&CorePermissions $permissions; }

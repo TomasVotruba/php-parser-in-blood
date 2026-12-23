@@ -1,0 +1,2 @@
+version: 8.4
+error: 4 4 53 54 "syntax error: unexpected T_NS_SEPARATOR, expecting T_VARIABLE"

@@ -1,0 +1,1 @@
+<?php function boot(#[Autowire(env: 'json:CACHE')] array $servers) {}

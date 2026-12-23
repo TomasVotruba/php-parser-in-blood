@@ -1,0 +1,91 @@
+/// Position helpers spanning nodes over tokens and children, a port of the Go
+/// `internal/position` builder including its `-1` fallbacks.
+namespace php_parser
+
+pub fn make_pos(sl: i32, sp: i32, el: i32, ep: i32) -> Option<Pos> {
+    .Some(Pos { start_line: sl, end_line: el, start_pos: sp, end_pos: ep })
+}
+
+/// From the start of `a` to the end of `b`, `-1` for a missing side.
+pub fn join(a: Option<Pos>, b: Option<Pos>) -> Option<Pos> {
+    let sl: i32 = -1
+    let sp: i32 = -1
+    let el: i32 = -1
+    let ep: i32 = -1
+    if a is .Some(p) {
+        sl = p.start_line
+        sp = p.start_pos
+    }
+    if b is .Some(p) {
+        el = p.end_line
+        ep = p.end_pos
+    }
+    make_pos(sl, sp, el, ep)
+}
+
+pub fn Tree.npos(t: Tree, n: Option<u32>) -> Option<Pos> {
+    if n is .Some(x) { t.pos(x) } else { .None }
+}
+
+pub fn Tree.first_pos(t: Tree, list: Option<Vec<u32>>) -> Option<Pos> {
+    if list is .Some(xs) {
+        if xs.len() > 0 { return t.pos(xs[0]) }
+    }
+    .None
+}
+
+pub fn Tree.last_pos(t: Tree, list: Option<Vec<u32>>) -> Option<Pos> {
+    if list is .Some(xs) {
+        if xs.len() > 0 { return t.pos(xs[xs.len() - 1]) }
+    }
+    .None
+}
+
+pub fn Tree.pos_token(t: Tree, tok: u32) -> Option<Pos> { .Some(t.tok_pos(tok)) }
+
+pub fn Tree.pos_tokens(t: Tree, a: u32, b: u32) -> Option<Pos> {
+    join(.Some(t.tok_pos(a)), .Some(t.tok_pos(b)))
+}
+
+pub fn Tree.pos_node(t: Tree, n: Option<u32>) -> Option<Pos> {
+    let p = t.npos(n)
+    join(p, p)
+}
+
+pub fn Tree.pos_nodes(t: Tree, a: Option<u32>, b: Option<u32>) -> Option<Pos> {
+    join(t.npos(a), t.npos(b))
+}
+
+pub fn Tree.pos_token_node(t: Tree, a: u32, b: Option<u32>) -> Option<Pos> {
+    join(.Some(t.tok_pos(a)), t.npos(b))
+}
+
+pub fn Tree.pos_node_token(t: Tree, a: Option<u32>, b: u32) -> Option<Pos> {
+    join(t.npos(a), .Some(t.tok_pos(b)))
+}
+
+pub fn Tree.pos_list(t: Tree, list: Option<Vec<u32>>) -> Option<Pos> {
+    join(t.first_pos(list), t.last_pos(list))
+}
+
+pub fn Tree.pos_list_token(t: Tree, list: Option<Vec<u32>>, b: u32) -> Option<Pos> {
+    join(t.first_pos(list), .Some(t.tok_pos(b)))
+}
+
+pub fn Tree.pos_token_list(t: Tree, a: u32, list: Option<Vec<u32>>) -> Option<Pos> {
+    join(.Some(t.tok_pos(a)), t.last_pos(list))
+}
+
+pub fn Tree.pos_node_list(t: Tree, a: Option<u32>, list: Option<Vec<u32>>) -> Option<Pos> {
+    join(t.npos(a), t.last_pos(list))
+}
+
+pub fn Tree.pos_list_node(t: Tree, list: Option<Vec<u32>>, b: Option<u32>) -> Option<Pos> {
+    join(t.first_pos(list), t.npos(b))
+}
+
+/// Starts at the first list node, or at `a` when the list is nil.
+pub fn Tree.pos_optional_list_tokens(t: Tree, list: Option<Vec<u32>>, a: u32, b: u32) -> Option<Pos> {
+    if list.is_none() { return t.pos_tokens(a, b) }
+    join(t.first_pos(list), .Some(t.tok_pos(b)))
+}

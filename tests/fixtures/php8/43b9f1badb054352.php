@@ -1,0 +1,1 @@
+<?php $value = new \ArrayObject(['key' => 'value'])['key'];

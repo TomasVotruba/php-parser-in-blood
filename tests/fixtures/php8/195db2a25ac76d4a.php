@@ -1,0 +1,1 @@
+<?php $limit = self::MAX_COUNT;

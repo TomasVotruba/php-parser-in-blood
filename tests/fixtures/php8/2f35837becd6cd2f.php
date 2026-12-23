@@ -1,0 +1,1 @@
+<?php $closure = function () use (&$counter) {};

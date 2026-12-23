@@ -1,0 +1,1 @@
+<?php new \DateTime()->setTime(0, 0)->modify('+1 day');

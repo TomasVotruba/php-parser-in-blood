@@ -1,0 +1,1 @@
+<? use Foo\{const Bar, function Baz};

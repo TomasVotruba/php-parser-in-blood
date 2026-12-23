@@ -1,0 +1,1 @@
+<?php trait T { const string NAME = 'a'; }

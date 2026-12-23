@@ -1,0 +1,96 @@
+namespace php_parser
+
+priv fn usage() -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("usage: php_parser <file>\n       php_parser dump <version> <out-dir> <file>...\n       php_parser bench <dir> [runs]")
+    2
+}
+
+priv fn write_or_report(path: str, move body: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Stdio } {
+    let v = std.bytes.Bytes.into_vec(move body)
+    try { std.sys.Fs.write(path, v)? } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("cannot write $path") }
+}
+
+priv fn dump_text(r: ParseResult) -> std.bytes.Bytes {
+    if r.root is .Some(n) { return dump(r.tree, n) }
+    let out = std.bytes.Bytes.new()
+    out.push_str("<nil>\n")
+    out
+}
+
+/// `dump <version> <out-dir> <file>...`: write `<name>.dump` and `<name>.meta` per file, like the Go oracle.
+priv fn dump_files(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(version) = Version.parse(args[1]) else { return usage() }
+    let out_dir = args[2]
+    for i in 3..args.len() {
+        let path = args[i]
+        let src = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("cannot read $path")
+            continue
+        } }
+        let r = parse(move src, version)
+        let name = path.clone()
+        if path.contains("/") { name = path.split("/")[path.split("/").len() - 1].clone() }
+        if name.ends_with(".php") { name = name[0..name.len() - 4].clone() }
+        write_or_report(std.path.join(out_dir, "${name}.dump"), move dump_text(r))
+        write_or_report(std.path.join(out_dir, "${name}.meta"), move render_meta(args[1], r.errors))
+    }
+    0
+}
+
+priv fn collect_php(dir: str, mut files: Vec<str>) needs { std.sys.Fs } {
+    let entries = try { std.sys.Fs.list(dir)? } catch { std.sys.IoError { .. } => return }
+    for e in entries {
+        let path = std.path.join(dir, e.name)
+        if e.kind is .Dir {
+            collect_php(path, mut files)
+        } else if e.name.ends_with(".php") {
+            files.push(move path)
+        }
+    }
+}
+
+/// `bench <dir> [runs]`: parse every .php file under `dir` as PHP 8.3 and report the wall-clock time.
+priv fn bench(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let files: Vec<str> = []
+    collect_php(args[1], mut files)
+    let runs: u64 = 1
+    if args.len() > 2 { runs = std.num.parse_u64(args[2]) ?? 1 }
+    let sources: Vec<Vec<u8>> = []
+    for f in files {
+        let src = try { std.sys.Fs.read(f)? } catch { std.sys.IoError { .. } => continue }
+        sources.push(move src)
+    }
+    let version = Version.new(8, 3)
+    let total: u64 = 0
+    let nodes: u64 = 0
+    for _ in 0..runs {
+        let start = std.perf.now_ns()
+        for s in sources {
+            let r = parse(s.clone(), version)
+            nodes += r.tree.nodes.len()
+        }
+        total += std.perf.now_ns() - start
+    }
+    let ms = total / runs / 1_000_000
+    let out = std.bytes.Bytes.new()
+    out.push_str("parsed ${sources.len()} files in $ms ms\n")
+    try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { .. } => return 1 }
+    if nodes == 0 { return 1 }
+    0
+}
+
+/// `php_parser <file>`: dump the tree of a file as PHP 8.4, like the Go dumper.
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args = std.os.args()
+    if args.len() >= 4 && args[0] == "dump" { return dump_files(args) }
+    if args.len() >= 2 && args[0] == "bench" { return bench(args) }
+    if args.len() != 1 { return usage() }
+    let src = try { std.sys.Fs.read(args[0])? } catch { std.sys.IoError { .. } => {
+        std.sys.Stdio.eprintln("cannot read ${args[0]}")
+        return 2
+    } }
+    let r = parse(move src, Version.new(8, 4))
+    for e in r.errors { std.sys.Stdio.eprintln(e.msg) }
+    try { std.sys.Stdio.write_out(dump_text(r))? } catch { std.sys.IoError { .. } => return 1 }
+    0
+}
