@@ -29,7 +29,6 @@ Blood scales better with cores. On a laptop (Ryzen AI 9 HX 370, `kimai/vendor`, 
 | 12 | 101 ms | 133 ms |
 | 24 | 92 ms | 115 ms |
 
-
 CI reruns this on the Laravel framework (`src/` + Composer `vendor/`) on every push and every 12 hours, see the **Summary** of the Benchmark workflow. Run it locally on any corpus:
 
 ```bash
