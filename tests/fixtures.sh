@@ -29,7 +29,7 @@ for version in $(cat "$root"/tests/fixtures/$kind/*.meta | sed -n 's/^version: /
     for php in "${files[@]}"; do
         base=${php%.php}
         name=$(basename "$base")
-        if cmp -s "$base.dump" "$out/$name.dump" && cmp -s "$base.meta" "$out/$name.meta"; then
+        if cmp -s "$base.dump" "$out$php.dump" && cmp -s "$base.meta" "$out$php.meta"; then
             pass=$((pass + 1))
         else
             fail=$((fail + 1))

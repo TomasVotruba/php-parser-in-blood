@@ -17,7 +17,7 @@ priv fn dump_text(r: ParseResult) -> std.bytes.Bytes {
     out
 }
 
-/// `dump <version> <out-dir> <file>...`: write `<name>.dump` and `<name>.meta` per file, like the Go oracle.
+/// `dump <version> <out-dir> <file>...`: write `<out-dir>/<file>.dump` and `.meta`, like the Go oracle.
 priv fn dump_files(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let .Some(version) = Version.parse(args[1]) else { return usage() }
     let out_dir = args[2]
@@ -28,11 +28,14 @@ priv fn dump_files(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
             continue
         } }
         let r = parse(move src, version)
-        let name = path.clone()
-        if path.contains("/") { name = path.split("/")[path.split("/").len() - 1].clone() }
-        if name.ends_with(".php") { name = name[0..name.len() - 4].clone() }
-        write_or_report(std.path.join(out_dir, "${name}.dump"), move dump_text(r))
-        write_or_report(std.path.join(out_dir, "${name}.meta"), move render_meta(args[1], r.errors))
+        // keep absolute inputs under out_dir, like Go's filepath.Join
+        let rel = path.clone()
+        while rel.starts_with("/") { rel = rel[1..].clone() }
+        let target = std.path.join(out_dir, rel)
+        let dir = std.path.parent(target) ?? out_dir.clone()
+        try { std.sys.Fs.make_dir_all(dir)? } catch { std.sys.IoError { .. } => std.sys.Stdio.eprintln("cannot create $dir") }
+        write_or_report("${target}.dump", move dump_text(r))
+        write_or_report("${target}.meta", move render_meta(args[1], r.errors))
     }
     0
 }
@@ -49,8 +52,9 @@ priv fn collect_php(dir: str, mut files: Vec<str>) needs { std.sys.Fs } {
     }
 }
 
-/// `bench <dir> [runs]`: parse every .php file under `dir` as PHP 8.3 and report the wall-clock time.
-priv fn bench(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+/// `bench <dir> [runs]`: parse every .php file under `dir` as PHP 8.3 on all cores and report the average wall-clock time.
+/// Files are read before the clock starts.
+priv fn bench(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     let files: Vec<str> = []
     collect_php(args[1], mut files)
     let runs: u64 = 1
@@ -65,10 +69,8 @@ priv fn bench(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let nodes: u64 = 0
     for _ in 0..runs {
         let start = std.perf.now_ns()
-        for s in sources {
-            let r = parse(s.clone(), version)
-            nodes += r.tree.nodes.len()
-        }
+        let counts = std.tasks.par_map_dynamic(sources.view_of(), 8) { s => parse(s.clone(), version).tree.nodes.len() }
+        for c in counts { nodes += c }
         total += std.perf.now_ns() - start
     }
     let ms = total / runs / 1_000_000
@@ -98,7 +100,9 @@ priv fn dump_tokens(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
 pub fn main() -> u8 needs { std.sys.Host } {
     let args = std.os.args()
     if args.len() >= 4 && args[0] == "dump" { return dump_files(args) }
-    if args.len() >= 2 && args[0] == "bench" { return bench(args) }
+    if args.len() >= 2 && args[0] == "bench" {
+        provide { std.tasks.PoolTasks } { return bench(args) }
+    }
     if args.len() >= 3 && args[0] == "tokens" { return dump_tokens(args) }
     if args.len() != 1 { return usage() }
     let src = try { std.sys.Fs.read(args[0])? } catch { std.sys.IoError { .. } => {

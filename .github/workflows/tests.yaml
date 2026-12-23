@@ -1,0 +1,52 @@
+name: Tests
+
+on:
+    pull_request: null
+    push:
+        branches:
+            - main
+
+env:
+    BLOOD_VERSION: "0.0.20"
+
+jobs:
+    tests:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+
+            - name: Install Blood
+              run: |
+                  curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+                  sh install.sh --version "$BLOOD_VERSION"
+                  echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+            - run: blood check
+            - run: blood test
+            - run: tests/fixtures.sh php8
+
+    # parse the Laravel corpus with the Blood and the Go parser and require identical dumps
+    go_parity:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - uses: actions/setup-go@v5
+              with:
+                  go-version: "1.26.6"
+                  cache-dependency-path: tools/go-oracle/go.sum
+
+            - name: Install Blood
+              run: |
+                  curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+                  sh install.sh --version "$BLOOD_VERSION"
+                  echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+            - name: Clone + install Laravel corpus
+              run: |
+                  git clone --depth 1 https://github.com/laravel/framework laravel
+                  composer install --no-interaction --no-progress --ignore-platform-reqs --working-dir=laravel
+                  rm -rf laravel/tests
+                  find laravel/vendor -depth -type d -name tests -exec rm -rf {} +
+
+            - run: tools/diff-corpus.sh 8.4 laravel
+            - run: tools/diff-corpus.sh 8.0 laravel

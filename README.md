@@ -1,0 +1,71 @@
+# php-parser-in-blood
+
+A PHP parser written in [Blood](https://github.com/anomalyco/blood), a memory-safe systems language with no garbage collector. It is a port of [rectorphp/php-parser-in-rust](https://github.com/rectorphp/php-parser-in-rust): it lexes and parses PHP 8 source into the same AST as the Rust and the Go parser, and dumps it byte-identical to them.
+
+This is an experiment. Blood is pre-alpha, so don't use this in production.
+
+## Benchmark
+
+Parsing `kimai/vendor` (14910 files) on 24 cores, average over 3 runs, locally:
+
+| Parser | Avg | Peak mem |
+|:-------|----:|---------:|
+| php-parser-in-blood | 94 ms | 328 MB |
+| [php-parser-in-rust](https://github.com/rectorphp/php-parser-in-rust) | 96 ms | 114 MB |
+| [php-parser-in-go](https://github.com/rectorphp/php-parser-in-go) | 574 ms | 3362 MB |
+
+- The Blood benchmark reads all files before it starts the clock, so its time is parse only and its memory holds every source. The Rust and Go ones read the files while timing.
+- On 4 cores it's 285 ms for Blood and 247 ms for Rust.
+- The Go benchmark runs with the GC disabled, which explains most of its memory.
+
+CI reruns this on the Laravel framework (`src/` + Composer `vendor/`) on every push and every 12 hours, see the **Summary** of the Benchmark workflow. Run it locally on any corpus:
+
+```bash
+bench/compare.sh ./laravel
+```
+
+What keeps it fast:
+
+- the tree is a few flat vectors: tokens, free-floating tokens, nodes and node fields are addressed by `u32` index, so there is no allocation per node
+- token values are offsets into the source
+- byte classes are compile-time lookup tables
+- files are parsed in parallel with `std.tasks.par_map_dynamic`
+
+## What is ported
+
+- the PHP 8 lexer (`src/lexer.blood`), a port of the Rust port of the Go ragel lexer, Go quirks included
+- the hand-written PHP 8 parser: statements, expressions, classes, names (`src/php8_*.blood`)
+- the goyacc table recognizer that re-parses files with syntax errors, so error messages and recovered trees match Go too (`src/php8_recognizer.blood`, tables in `src/gen/php8_tables.blood`)
+- the dumper (`src/dumper.blood`)
+
+Not ported yet: the PHP 5 and PHP 7 grammars, and the visitors of the Rust crate (traverser, printer, formatter, namespace and class resolvers, doc comments, `typescope`).
+
+## Build
+
+Install [Blood](https://github.com/anomalyco/blood#install) and Clang 16+, then:
+
+```bash
+blood build php_parser.main -o php_parser
+
+php_parser file.php                            # dump the tree, as PHP 8.4
+php_parser dump 8.3 out/ a.php b.php           # write out/<file>.dump and .meta, like the Go oracle
+php_parser bench ./laravel                     # parse every .php file and report the time
+```
+
+## Same output as Go
+
+The dumper prints trees byte-identical to the Go dumper, so the parsers can be diffed:
+
+- `tests/fixtures/php8` - every PHP 8 source the Go test suite parses, with the Go dump and errors; `tests/fixtures.sh` compares them.
+- `tools/diff-corpus.sh <version> <dir>` - dumps a whole corpus with the Go oracle (`tools/go-oracle`) and the Blood parser and diffs them. CI runs it on Laravel at PHP 8.4 and 8.0.
+
+```bash
+blood test                 # unit tests
+tests/fixtures.sh php8     # 904 of 904 fixtures match
+```
+
+`src/gen/` is generated from php-parser-in-rust by `tools/generate.py` and `tools/gen_php8_tables.py`.
+
+## Credits
+
+Port of [rectorphp/php-parser-in-rust](https://github.com/rectorphp/php-parser-in-rust), itself a port of [rectorphp/php-parser-in-go](https://github.com/rectorphp/php-parser-in-go), which is based on [z7zmey/php-parser](https://github.com/z7zmey/php-parser).

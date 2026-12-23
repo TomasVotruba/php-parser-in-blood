@@ -13,8 +13,8 @@ pub fn Version.new(major: u64, minor: u64) -> Version { Version { major, minor }
 pub fn Version.parse(s: str) -> Option<Version> {
     let parts = s.split(".")
     if parts.len() != 2 { return .None }
-    let major = try { std.num.parse_u64(parts[0])? } catch { _ => return .None }
-    let minor = try { std.num.parse_u64(parts[1])? } catch { _ => return .None }
+    let major = try { std.num.parse_u64(parts[0])? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    let minor = try { std.num.parse_u64(parts[1])? } catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
     .Some(Version { major, minor })
 }
 

@@ -1,0 +1,49 @@
+name: Benchmark
+
+on:
+    pull_request: null
+    push:
+        branches:
+            - main
+    schedule:
+        # every 12 hours
+        - cron: '0 */12 * * *'
+
+env:
+    BLOOD_VERSION: "0.0.20"
+
+jobs:
+    corpus:
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - uses: dtolnay/rust-toolchain@stable
+            - uses: actions/setup-go@v5
+              with:
+                  go-version: "1.26.6"
+                  cache: false
+
+            - name: Install Blood
+              run: |
+                  curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh
+                  sh install.sh --version "$BLOOD_VERSION"
+                  echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+            - name: Clone + install Laravel corpus
+              run: |
+                  git clone --depth 1 https://github.com/laravel/framework laravel
+                  composer install --no-interaction --no-progress --ignore-platform-reqs --working-dir=laravel
+                  # drop intentionally-broken PHP fixtures
+                  rm -rf laravel/tests
+                  find laravel/vendor -depth -type d -name tests -exec rm -rf {} +
+
+            - name: Run benchmark (php-parser-in-blood vs php-parser-in-rust vs php-parser-in-go)
+              shell: bash
+              run: |
+                  {
+                    echo "## Corpus benchmark"
+                    echo ""
+                    echo "Parsing the full Laravel framework (\`src/\` + Composer \`vendor/\`)."
+                    echo ""
+                    bench/compare.sh laravel 5
+                  } | tee -a "$GITHUB_STEP_SUMMARY"
