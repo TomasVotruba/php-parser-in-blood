@@ -429,6 +429,12 @@ priv fn Lexer.get_line(l: Lexer, position: i64) -> i32 {
 }
 
 priv fn Lexer.position(l: Lexer) -> Pos {
+    // no line break recorded past the start: both ends are on the last line
+    let count = l.lines.len()
+    if l.te > l.ts && (count == 0 || l.lines[count - 1] <= l.ts) {
+        let line = count.to_i32() + 1
+        return Pos { start_line: line, end_line: line, start_pos: l.ts.to_i32(), end_pos: l.te.to_i32() }
+    }
     Pos {
         start_line: l.get_line(l.ts.to_i64()),
         end_line: l.get_line(l.te.to_i64() - 1),
