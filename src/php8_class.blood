@@ -1,0 +1,805 @@
+// Declarations: functions, classes, interfaces, traits, enums and their members,
+// plus attributes, parameters and types.
+// Port of php-parser-in-rust `src/php8/class.rs`.
+namespace php_parser
+
+/// Go `ArgumentList` helper node.
+pub struct ArgList {
+    pub pos: Option<Pos>
+    pub open: u32
+    pub args: Vec<u32> = []
+    pub seps: Vec<u32> = []
+    pub close: u32
+}
+
+/// Go `ReturnType` helper node.
+@derive(Copy)
+pub struct ReturnType {
+    pub colon: Option<u32> = .None
+    pub ty: Option<u32> = .None
+}
+
+/// `TraitMethodRef` helper node.
+@derive(Copy)
+pub struct TraitMethodRef {
+    pub pos: Option<Pos>
+    pub trait_name: Option<u32> = .None
+    pub double_colon: Option<u32> = .None
+    pub method: u32
+    pub absolute: bool = false
+}
+
+pub fn is_type_start(kind: i32) -> bool {
+    kind == QUESTION || kind == LPAREN || kind == T_ARRAY || kind == T_CALLABLE || kind == T_STATIC || is_name_kind(kind)
+}
+
+// ---- attributes ----
+
+/// `attributes`: one or more `#[...]` groups.
+pub fn Parser.attributes(mut p: Parser) -> Vec<u32> fails { Unwind } {
+    let groups: Vec<u32> = []
+    while p.at(T_ATTRIBUTE) {
+        let open = p.bump()
+        let first = p.attribute_decl()?
+        let list = SepList.one(first)
+        while p.at(COMMA) {
+            list.seps.push(p.bump())
+            if p.at(RBRACKET) { break }
+            list.items.push(p.attribute_decl()?)
+        }
+        let close = p.expect(RBRACKET)?
+        let n = p.t.node(.AttributeGroup, p.t.pos_tokens(open, close))
+        p.t.set_tok(n, .OpenAttributeTkn, open)
+        p.t.set_list(n, .Attrs, move list.items)
+        p.t.set_tok_list(n, .SeparatorTkns, move list.seps)
+        p.t.set_tok(n, .CloseAttributeTkn, close)
+        groups.push(n)
+    }
+    groups
+}
+
+pub fn Parser.attribute_decl(mut p: Parser) -> u32 fails { Unwind } {
+    let name = p.class_name()?
+    if p.at(LPAREN) {
+        let args = p.argument_list()?
+        let n = p.t.node(.Attribute, join(p.t.pos(name), args.pos))
+        p.t.set_child(n, .Name, name)
+        p.t.set_args(n, move args)
+        return n
+    }
+    let n = p.t.node(.Attribute, p.t.pos_of(name))
+    p.t.set_child(n, .Name, name)
+    n
+}
+
+/// `class_name`: `static` or a name.
+pub fn Parser.class_name(mut p: Parser) -> u32 fails { Unwind } {
+    if p.at(T_STATIC) {
+        let tok = p.bump()
+        return p.ident(tok)
+    }
+    p.name()?
+}
+
+pub fn Parser.name_list(mut p: Parser) -> SepList fails { Unwind } {
+    let first = p.name()?
+    let list = SepList.one(first)
+    while p.at(COMMA) {
+        list.seps.push(p.bump())
+        list.items.push(p.name()?)
+    }
+    list
+}
+
+// ---- functions ----
+
+/// `returns_ref`.
+pub fn Parser.returns_ref(mut p: Parser) -> Option<u32> {
+    if p.at(AMP) || p.at(T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG) { return .Some(p.bump()) }
+    .None
+}
+
+pub fn Parser.function_declaration(mut p: Parser, move attrs: Vec<u32>) -> u32 fails { Unwind } {
+    let function = p.bump()
+    let amp = p.returns_ref()
+    let name = p.expect(T_STRING)?
+    let open = p.expect(LPAREN)?
+    let params = p.parameter_list()?
+    let close = p.expect(RPAREN)?
+    let ret = p.return_type()?
+    let open_curly = p.expect(LBRACE)?
+    let stmts: Vec<u32> = []
+    p.stmt_list(mut stmts, TERM_RBRACE, false, false)?
+    let close_curly = p.expect(RBRACE)?
+    let n = p.t.node(.StmtFunction, p.t.pos_tokens(function, close_curly))
+    p.t.set_list(n, .AttrGroups, move attrs)
+    p.t.set_tok(n, .FunctionTkn, function)
+    p.t.set_tok_opt(n, .AmpersandTkn, amp)
+    let id = p.ident(name)
+    p.t.set_child(n, .Name, id)
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_list(n, .Params, move params.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move params.seps)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    p.t.set_tok_opt(n, .ColonTkn, ret.colon)
+    p.t.set_child_opt(n, .ReturnType, ret.ty)
+    p.t.set_tok(n, .OpenCurlyBracketTkn, open_curly)
+    p.t.set_children(n, .Stmts, move stmts)
+    p.t.set_tok(n, .CloseCurlyBracketTkn, close_curly)
+    n
+}
+
+/// `return_type`.
+pub fn Parser.return_type(mut p: Parser) -> ReturnType fails { Unwind } {
+    if !p.at(COLON) { return ReturnType {} }
+    let colon = p.bump()
+    let ty = p.type_expr()?
+    ReturnType { colon: .Some(colon), ty: .Some(ty) }
+}
+
+/// `parameter_list`, after `(`.
+pub fn Parser.parameter_list(mut p: Parser) -> SepList fails { Unwind } {
+    let list = SepList {}
+    if p.at(RPAREN) { return list }
+    list.items.push(p.parameter()?)
+    while p.at(COMMA) {
+        list.seps.push(p.bump())
+        if p.is_parameter_start() { list.items.push(p.parameter()?) }
+    }
+    list
+}
+
+pub fn Parser.is_parameter_start(p: Parser) -> bool {
+    let k = p.kind
+    k == T_ATTRIBUTE || k == AMP || k == T_ELLIPSIS || k == T_VARIABLE || is_member_modifier(k) || is_type_start(k)
+}
+
+/// `attributed_parameter`.
+pub fn Parser.parameter(mut p: Parser) -> u32 fails { Unwind } {
+    let attrs: Vec<u32> = []
+    if p.at(T_ATTRIBUTE) { attrs = p.attributes()? }
+    let mods: Vec<u32> = []
+    while is_member_modifier(p.kind) {
+        if p.kind == T_STATIC {
+            let next = p.peek(0)
+            if next == T_VARIABLE || next == T_ELLIPSIS || next == T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG
+                || next == AMP || next == PIPE { break }
+        }
+        let tok = p.bump()
+        mods.push(p.ident(tok))
+    }
+    let ty: Option<u32> = .None
+    if is_type_start(p.kind) { ty = .Some(p.type_expr()?) }
+    let amp = p.eat(AMP)
+    let variadic = p.eat(T_ELLIPSIS)
+    let var = p.expect(T_VARIABLE)?
+    let var_pos = p.t.pos_token(var)
+    let equal = p.eat(EQ)
+    let default: Option<u32> = .None
+    if equal.is_some() { default = .Some(p.expr()?) }
+    let position: Option<Pos> = .None
+    if !mods.is_empty() {
+        if default is .Some(d) {
+            position = p.t.pos_vec_node(mods, d)
+        } else {
+            position = p.t.pos_vec_token(mods, var)
+        }
+    } else if default is .Some(d) {
+        if ty is .Some(x) {
+            position = join(p.t.pos(x), p.t.pos(d))
+        } else if amp is .Some(a) {
+            position = p.t.pos_token_node(a, .Some(d))
+        } else if variadic is .Some(v) {
+            position = p.t.pos_token_node(v, .Some(d))
+        } else {
+            position = p.t.pos_token_node(var, .Some(d))
+        }
+    } else {
+        if ty is .Some(x) {
+            position = p.t.pos_node_token(.Some(x), var)
+        } else if amp is .Some(a) {
+            position = p.t.pos_tokens(a, var)
+        } else if variadic is .Some(v) {
+            position = p.t.pos_tokens(v, var)
+        } else {
+            position = var_pos
+        }
+    }
+    let n = p.t.node(.Parameter, position)
+    if !mods.is_empty() && p.at(LBRACE) {
+        let open = p.bump()
+        let hooks = p.property_hook_list()?
+        let close = p.expect(RBRACE)?
+        p.t.set_pos(n, p.t.pos_vec_token(mods, close))
+        p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+        p.t.set_children(n, .Hooks, move hooks)
+        p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+    }
+    p.t.set_list(n, .AttrGroups, move attrs)
+    p.t.set_list(n, .Modifiers, move mods)
+    p.t.set_child_opt(n, .Type, ty)
+    p.t.set_tok_opt(n, .AmpersandTkn, amp)
+    p.t.set_tok_opt(n, .VariadicTkn, variadic)
+    let v = p.variable_node(var)
+    p.t.set_child(n, .Var, v)
+    p.t.set_tok_opt(n, .EqualTkn, equal)
+    p.t.set_child_opt(n, .DefaultValue, default)
+    n
+}
+
+// ---- types ----
+
+/// `type`: array, callable, static or a name.
+pub fn Parser.simple_type(mut p: Parser) -> u32 fails { Unwind } {
+    if p.at(T_ARRAY) || p.at(T_CALLABLE) || p.at(T_STATIC) {
+        let tok = p.bump()
+        return p.ident(tok)
+    }
+    p.name()?
+}
+
+/// `type_expr`.
+pub fn Parser.type_expr(mut p: Parser) -> u32 fails { Unwind } {
+    if p.at(QUESTION) {
+        let question = p.bump()
+        let ty = p.simple_type()?
+        let n = p.t.node(.Nullable, p.t.pos_token_node(question, .Some(ty)))
+        p.t.set_tok(n, .QuestionTkn, question)
+        p.t.set_child(n, .Expr, ty)
+        return n
+    }
+    if p.at(LPAREN) {
+        let first = p.dnf_intersection()?
+        if !p.at(PIPE) { fail p.err() }
+        return p.union_type(first)?
+    }
+    let first = p.simple_type()?
+    if p.at(T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG) { return p.intersection_type(first)? }
+    if p.at(PIPE) { return p.union_type(first)? }
+    first
+}
+
+pub fn Parser.intersection_type(mut p: Parser, first: u32) -> u32 fails { Unwind } {
+    let amp = p.bump()
+    let second = p.simple_type()?
+    let n = p.t.node(.Intersection, join(p.t.pos(first), p.t.pos(second)))
+    let types: Vec<u32> = [first, second]
+    let seps: Vec<u32> = [amp]
+    while p.at(T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG) {
+        seps.push(p.bump())
+        types.push(p.simple_type()?)
+    }
+    p.t.set_children(n, .Types, move types)
+    p.t.set_toks(n, .SeparatorTkns, move seps)
+    n
+}
+
+/// `dnf_parenthesized_intersection`.
+pub fn Parser.dnf_intersection(mut p: Parser) -> u32 fails { Unwind } {
+    let open = p.bump()
+    let first = p.simple_type()?
+    if !p.at(T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG) { fail p.err() }
+    let n = p.intersection_type(first)?
+    let close = p.expect(RPAREN)?
+    p.t.set_pos(n, p.t.pos_tokens(open, close))
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    n
+}
+
+pub fn Parser.union_member(mut p: Parser) -> u32 fails { Unwind } {
+    if p.at(LPAREN) { p.dnf_intersection()? } else { p.simple_type()? }
+}
+
+pub fn Parser.union_type(mut p: Parser, first: u32) -> u32 fails { Unwind } {
+    let pipe = p.bump()
+    let second = p.union_member()?
+    let n = p.t.node(.Union, join(p.t.pos(first), p.t.pos(second)))
+    let types: Vec<u32> = [first, second]
+    let seps: Vec<u32> = [pipe]
+    while p.at(PIPE) {
+        seps.push(p.bump())
+        types.push(p.union_member()?)
+    }
+    p.t.set_children(n, .Types, move types)
+    p.t.set_toks(n, .SeparatorTkns, move seps)
+    n
+}
+
+// ---- class-likes ----
+
+pub fn Parser.class_modifiers(mut p: Parser) -> Vec<u32> {
+    let mods: Vec<u32> = []
+    while p.at(T_ABSTRACT) || p.at(T_FINAL) || p.at(T_READONLY) {
+        let tok = p.bump()
+        mods.push(p.ident(tok))
+    }
+    mods
+}
+
+/// `extends_from` and `implements_list` into `class`.
+pub fn Parser.class_extends_implements(mut p: Parser, class: u32) fails { Unwind } {
+    if p.at(T_EXTENDS) {
+        let extends = p.bump()
+        p.t.set_tok(class, .ExtendsTkn, extends)
+        let name = p.name()?
+        p.t.set_child(class, .Extends, name)
+    }
+    if p.at(T_IMPLEMENTS) {
+        let implements = p.bump()
+        let list = p.name_list()?
+        p.t.set_tok(class, .ImplementsTkn, implements)
+        p.t.set_list(class, .Implements, move list.items)
+        p.t.set_tok_list(class, .ImplementsSeparatorTkns, move list.seps)
+    }
+}
+
+/// `'{' class_statement_list '}'` into the fields of `n`; returns the `}`.
+pub fn Parser.class_body(mut p: Parser, n: u32) -> u32 fails { Unwind } {
+    let open = p.expect(LBRACE)?
+    let stmts: Vec<u32> = []
+    while !p.at(RBRACE) { stmts.push(p.class_statement()?) }
+    let close = p.bump()
+    p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+    p.t.set_children(n, .Stmts, move stmts)
+    p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+    close
+}
+
+pub fn Parser.class_declaration(mut p: Parser, move attrs: Vec<u32>) -> u32 fails { Unwind } {
+    let mods = p.class_modifiers()
+    let class_tkn = p.expect(T_CLASS)?
+    let name = p.expect(T_STRING)?
+    let n = p.t.node(.StmtClass, .None)
+    p.t.set_list(n, .AttrGroups, move attrs)
+    let id = p.ident(name)
+    p.t.set_child(n, .Name, id)
+    p.class_extends_implements(n)?
+    let close = p.class_body(n)?
+    p.t.set_pos(n, p.t.pos_optional_vec_tokens(mods, class_tkn, close))
+    p.t.set_list(n, .Modifiers, move mods)
+    p.t.set_tok(n, .ClassTkn, class_tkn)
+    n
+}
+
+/// `anonymous_class`, after `new` and its attributes.
+pub fn Parser.anonymous_class(mut p: Parser) -> u32 fails { Unwind } {
+    let mods = p.class_modifiers()
+    let class_tkn = p.expect(T_CLASS)?
+    let n = p.t.node(.StmtClass, .None)
+    if p.at(LPAREN) {
+        let args = p.argument_list()?
+        p.t.set_args(n, move args)
+    }
+    p.class_extends_implements(n)?
+    let close = p.class_body(n)?
+    p.t.set_pos(n, p.t.pos_optional_vec_tokens(mods, class_tkn, close))
+    p.t.set_list(n, .Modifiers, move mods)
+    p.t.set_tok(n, .ClassTkn, class_tkn)
+    n
+}
+
+pub fn Parser.trait_declaration(mut p: Parser, move attrs: Vec<u32>) -> u32 fails { Unwind } {
+    let trait_tkn = p.bump()
+    let name = p.expect(T_STRING)?
+    let n = p.t.node(.StmtTrait, .None)
+    p.t.set_list(n, .AttrGroups, move attrs)
+    p.t.set_tok(n, .TraitTkn, trait_tkn)
+    let id = p.ident(name)
+    p.t.set_child(n, .Name, id)
+    let close = p.class_body(n)?
+    p.t.set_pos(n, p.t.pos_tokens(trait_tkn, close))
+    n
+}
+
+pub fn Parser.interface_declaration(mut p: Parser, move attrs: Vec<u32>) -> u32 fails { Unwind } {
+    let interface_tkn = p.bump()
+    let name = p.expect(T_STRING)?
+    let n = p.t.node(.StmtInterface, .None)
+    p.t.set_list(n, .AttrGroups, move attrs)
+    let id = p.ident(name)
+    p.t.set_child(n, .Name, id)
+    if p.at(T_EXTENDS) {
+        let extends = p.bump()
+        let list = p.name_list()?
+        p.t.set_tok(n, .ExtendsTkn, extends)
+        p.t.set_list(n, .Extends, move list.items)
+        p.t.set_tok_list(n, .ExtendsSeparatorTkns, move list.seps)
+    }
+    let close = p.class_body(n)?
+    p.t.set_pos(n, p.t.pos_tokens(interface_tkn, close))
+    p.t.set_tok(n, .InterfaceTkn, interface_tkn)
+    n
+}
+
+pub fn Parser.enum_declaration(mut p: Parser, move attrs: Vec<u32>) -> u32 fails { Unwind } {
+    let enum_tkn = p.bump()
+    let name = p.expect(T_STRING)?
+    let n = p.t.node(.StmtEnum, .None)
+    p.t.set_list(n, .AttrGroups, move attrs)
+    let id = p.ident(name)
+    p.t.set_child(n, .Name, id)
+    if p.at(COLON) {
+        let colon = p.bump()
+        p.t.set_tok(n, .ColonTkn, colon)
+        let ty = p.type_expr()?
+        p.t.set_child(n, .Type, ty)
+    }
+    if p.at(T_IMPLEMENTS) {
+        let implements = p.bump()
+        let list = p.name_list()?
+        p.t.set_tok(n, .ImplementsTkn, implements)
+        p.t.set_list(n, .Implements, move list.items)
+        p.t.set_tok_list(n, .ImplementsSeparatorTkns, move list.seps)
+    }
+    let close = p.class_body(n)?
+    p.t.set_pos(n, p.t.pos_tokens(enum_tkn, close))
+    p.t.set_tok(n, .EnumTkn, enum_tkn)
+    n
+}
+
+// ---- class members ----
+
+pub fn Parser.member_modifiers(mut p: Parser) -> Vec<u32> {
+    let mods: Vec<u32> = []
+    while is_member_modifier(p.kind) {
+        let tok = p.bump()
+        mods.push(p.ident(tok))
+    }
+    mods
+}
+
+/// `identifier`: T_STRING or a semi-reserved keyword.
+pub fn Parser.identifier(mut p: Parser) -> u32 fails { Unwind } {
+    if !is_identifier(p.kind) { fail p.err() }
+    p.bump()
+}
+
+/// `class_statement`.
+pub fn Parser.class_statement(mut p: Parser) -> u32 fails { Unwind } {
+    let attrs: Vec<u32> = []
+    if p.at(T_ATTRIBUTE) { attrs = p.attributes()? }
+    let node: u32 = 0
+    if p.at(T_CASE) {
+        node = p.enum_case()?
+    } else if p.at(T_USE) {
+        return p.trait_use()?
+    } else if p.at(T_VAR) {
+        let tok = p.bump()
+        let var = p.ident(tok)
+        node = p.property([var])?
+    } else {
+        let mods = p.member_modifiers()
+        if p.at(T_CONST) {
+            node = p.class_const(move mods)?
+        } else if p.at(T_FUNCTION) {
+            node = p.method(move mods)?
+        } else if !mods.is_empty() {
+            node = p.property(move mods)?
+        } else {
+            fail p.err()
+        }
+    }
+    let kind = p.t.kind(node)
+    if !attrs.is_empty() && (kind == .StmtPropertyList || kind == .StmtClassConstList || kind == .StmtClassMethod || kind == .StmtEnumCase) {
+        p.t.set_children(node, .AttrGroups, move attrs)
+    }
+    node
+}
+
+pub fn Parser.enum_case(mut p: Parser) -> u32 fails { Unwind } {
+    let case_tkn = p.bump()
+    let name = p.identifier()?
+    let n = p.t.node(.StmtEnumCase, .None)
+    let id = p.ident(name)
+    p.t.set_child(n, .Name, id)
+    if p.at(EQ) {
+        let equal = p.bump()
+        p.t.set_tok(n, .EqualTkn, equal)
+        let expr = p.expr()?
+        p.t.set_child(n, .Expr, expr)
+    }
+    let semi = p.expect(SEMI)?
+    p.t.set_pos(n, p.t.pos_tokens(case_tkn, semi))
+    p.t.set_tok(n, .CaseTkn, case_tkn)
+    p.t.set_tok(n, .SemiColonTkn, semi)
+    n
+}
+
+/// `property` declarator: `T_VARIABLE ['=' expr]`.
+pub fn Parser.property_decl(mut p: Parser) -> u32 fails { Unwind } {
+    let var = p.expect(T_VARIABLE)?
+    let var_pos = p.t.pos_token(var)
+    let var_node = p.variable_node(var)
+    if p.at(EQ) {
+        let equal = p.bump()
+        let expr = p.expr()?
+        let n = p.t.node(.StmtProperty, start_end(var_pos, p.t.pos(expr)))
+        p.t.set_child(n, .Var, var_node)
+        p.t.set_tok(n, .EqualTkn, equal)
+        p.t.set_child(n, .Expr, expr)
+        return n
+    }
+    let n = p.t.node(.StmtProperty, var_pos)
+    p.t.set_child(n, .Var, var_node)
+    n
+}
+
+pub fn Parser.property(mut p: Parser, move mods: Vec<u32>) -> u32 fails { Unwind } {
+    let ty: Option<u32> = .None
+    if is_type_start(p.kind) { ty = .Some(p.type_expr()?) }
+    let first = p.property_decl()?
+    if p.at(LBRACE) {
+        let open = p.bump()
+        let hooks = p.property_hook_list()?
+        let close = p.expect(RBRACE)?
+        let n = p.t.node(.StmtPropertyList, p.t.pos_vec_token(mods, close))
+        p.t.set_children(n, .Modifiers, move mods)
+        p.t.set_child_opt(n, .Type, ty)
+        p.t.set_children(n, .Props, [first])
+        p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+        p.t.set_children(n, .Hooks, move hooks)
+        p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+        return n
+    }
+    let list = SepList.one(first)
+    while p.at(COMMA) {
+        list.seps.push(p.bump())
+        list.items.push(p.property_decl()?)
+    }
+    let semi = p.expect(SEMI)?
+    let n = p.t.node(.StmtPropertyList, p.t.pos_vec_token(mods, semi))
+    p.t.set_children(n, .Modifiers, move mods)
+    p.t.set_child_opt(n, .Type, ty)
+    p.t.set_list(n, .Props, move list.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move list.seps)
+    p.t.set_tok(n, .SemiColonTkn, semi)
+    n
+}
+
+pub fn Parser.class_const(mut p: Parser, move mods: Vec<u32>) -> u32 fails { Unwind } {
+    let const_tkn = p.bump()
+    let ty: Option<u32> = .None
+    let typed = true
+    if is_identifier(p.kind) { typed = p.peek(0) != EQ }
+    if typed { ty = .Some(p.type_expr()?) }
+    let first = p.class_const_decl()?
+    let list = SepList.one(first)
+    while p.at(COMMA) {
+        list.seps.push(p.bump())
+        list.items.push(p.class_const_decl()?)
+    }
+    let semi = p.expect(SEMI)?
+    let n = p.t.node(.StmtClassConstList, p.t.pos_optional_vec_tokens(mods, const_tkn, semi))
+    p.t.set_list(n, .Modifiers, move mods)
+    p.t.set_tok(n, .ConstTkn, const_tkn)
+    p.t.set_child_opt(n, .Type, ty)
+    p.t.set_list(n, .Consts, move list.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move list.seps)
+    p.t.set_tok(n, .SemiColonTkn, semi)
+    n
+}
+
+pub fn Parser.class_const_decl(mut p: Parser) -> u32 fails { Unwind } {
+    let name = p.identifier()?
+    let equal = p.expect(EQ)?
+    let expr = p.expr()?
+    let n = p.t.node(.StmtConstant, p.t.pos_token_node(name, .Some(expr)))
+    let id = p.ident(name)
+    p.t.set_child(n, .Name, id)
+    p.t.set_tok(n, .EqualTkn, equal)
+    p.t.set_child(n, .Expr, expr)
+    n
+}
+
+/// `'{' inner_statement_list '}'` as a `StmtStmtList`.
+priv fn Parser.block(mut p: Parser) -> u32 fails { Unwind } {
+    let open = p.bump()
+    let stmts: Vec<u32> = []
+    p.stmt_list(mut stmts, TERM_RBRACE, false, false)?
+    let close = p.expect(RBRACE)?
+    let n = p.t.node(.StmtStmtList, p.t.pos_tokens(open, close))
+    p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+    p.t.set_children(n, .Stmts, move stmts)
+    p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+    n
+}
+
+pub fn Parser.method(mut p: Parser, move mods: Vec<u32>) -> u32 fails { Unwind } {
+    let function = p.bump()
+    let amp = p.returns_ref()
+    let name = p.identifier()?
+    let open = p.expect(LPAREN)?
+    let params = p.parameter_list()?
+    let close = p.expect(RPAREN)?
+    let ret = p.return_type()?
+    let body: u32 = 0
+    if p.at(SEMI) {
+        let semi = p.bump()
+        body = p.t.node(.StmtNop, p.t.pos_token(semi))
+        p.t.set_tok(body, .SemiColonTkn, semi)
+    } else if p.at(LBRACE) {
+        body = p.block()?
+    } else {
+        fail p.err()
+    }
+    let position = if mods.is_empty() { p.t.pos_token_node(function, .Some(body)) } else { p.t.pos_vec_node(mods, body) }
+    let n = p.t.node(.StmtClassMethod, position)
+    p.t.set_list(n, .Modifiers, move mods)
+    p.t.set_tok(n, .FunctionTkn, function)
+    p.t.set_tok_opt(n, .AmpersandTkn, amp)
+    let id = p.ident(name)
+    p.t.set_child(n, .Name, id)
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_list(n, .Params, move params.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move params.seps)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    p.t.set_tok_opt(n, .ColonTkn, ret.colon)
+    p.t.set_child_opt(n, .ReturnType, ret.ty)
+    p.t.set_child(n, .Stmt, body)
+    n
+}
+
+// ---- property hooks ----
+
+/// `property_hook_list`, after `{`.
+pub fn Parser.property_hook_list(mut p: Parser) -> Vec<u32> fails { Unwind } {
+    let hooks: Vec<u32> = []
+    while !p.at(RBRACE) {
+        let attrs: Vec<u32> = []
+        if p.at(T_ATTRIBUTE) { attrs = p.attributes()? }
+        let hook = p.property_hook()?
+        p.t.set_list(hook, .AttrGroups, move attrs)
+        hooks.push(hook)
+    }
+    hooks
+}
+
+pub fn Parser.property_hook(mut p: Parser) -> u32 fails { Unwind } {
+    let mods = p.member_modifiers()
+    let amp = p.returns_ref()
+    let name = p.expect(T_STRING)?
+    let n = p.t.node(.PropertyHook, .None)
+    if p.at(LPAREN) {
+        let open = p.bump()
+        let list = p.parameter_list()?
+        let close = p.expect(RPAREN)?
+        p.t.set_tok(n, .OpenParenthesisTkn, open)
+        p.t.set_list(n, .Params, move list.items)
+        p.t.set_tok_list(n, .SeparatorTkns, move list.seps)
+        p.t.set_tok(n, .CloseParenthesisTkn, close)
+    }
+    let body: Option<Pos> = .None
+    if p.at(SEMI) {
+        let semi = p.bump()
+        body = p.t.pos_token(semi)
+        p.t.set_tok(n, .SemiColonTkn, semi)
+    } else if p.at(LBRACE) {
+        let stmt = p.block()?
+        body = p.t.pos(stmt)
+        p.t.set_child(n, .Stmt, stmt)
+    } else if p.at(T_DOUBLE_ARROW) {
+        let arrow = p.bump()
+        let expr = p.expr()?
+        let semi = p.expect(SEMI)?
+        body = p.t.pos_tokens(arrow, semi)
+        p.t.set_tok(n, .DoubleArrowTkn, arrow)
+        p.t.set_child(n, .Expr, expr)
+        p.t.set_tok(n, .SemiColonTkn, semi)
+    } else {
+        fail p.err()
+    }
+    let position: Option<Pos> = .None
+    if !mods.is_empty() {
+        position = join(p.t.vec_first(mods), body)
+    } else if amp is .Some(a) {
+        position = p.t.end_at(a, body)
+    } else {
+        position = p.t.end_at(name, body)
+    }
+    p.t.set_pos(n, position)
+    p.t.set_list(n, .Modifiers, move mods)
+    p.t.set_tok_opt(n, .AmpersandTkn, amp)
+    let id = p.ident(name)
+    p.t.set_child(n, .Name, id)
+    n
+}
+
+// ---- traits ----
+
+pub fn Parser.trait_use(mut p: Parser) -> u32 fails { Unwind } {
+    let use_tkn = p.bump()
+    let traits = p.name_list()?
+    let n = p.t.node(.StmtTraitUse, .None)
+    p.t.set_list(n, .Traits, move traits.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move traits.seps)
+    let end: Option<Pos> = .None
+    if p.at(SEMI) {
+        let semi = p.bump()
+        end = p.t.pos_token(semi)
+        p.t.set_tok(n, .SemiColonTkn, semi)
+    } else if p.at(LBRACE) {
+        let open = p.bump()
+        let adaptations: Vec<u32> = []
+        while !p.at(RBRACE) { adaptations.push(p.trait_adaptation()?) }
+        let close = p.bump()
+        end = p.t.pos_tokens(open, close)
+        p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+        p.t.set_list(n, .Adaptations, move adaptations)
+        p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+    } else {
+        fail p.err()
+    }
+    p.t.set_pos(n, p.t.end_at(use_tkn, end))
+    p.t.set_tok(n, .UseTkn, use_tkn)
+    n
+}
+
+pub fn Parser.trait_method_reference(mut p: Parser) -> TraitMethodRef fails { Unwind } {
+    let absolute = false
+    if is_name_kind(p.kind) {
+        absolute = p.kind != T_STRING || p.peek(0) == T_PAAMAYIM_NEKUDOTAYIM
+    }
+    if absolute {
+        let name = p.name()?
+        let double_colon = p.expect(T_PAAMAYIM_NEKUDOTAYIM)?
+        let method = p.identifier()?
+        return TraitMethodRef {
+            pos: p.t.pos_node_token(.Some(name), method),
+            trait_name: .Some(name),
+            double_colon: .Some(double_colon),
+            method: p.ident(method),
+            absolute: true,
+        }
+    }
+    let method = p.identifier()?
+    TraitMethodRef { pos: p.t.pos_token(method), method: p.ident(method) }
+}
+
+pub fn Parser.trait_adaptation(mut p: Parser) -> u32 fails { Unwind } {
+    let r = p.trait_method_reference()?
+    let n: u32 = 0
+    if p.at(T_INSTEADOF) && r.absolute {
+        let insteadof = p.bump()
+        let names = p.name_list()?
+        n = p.t.node(.StmtTraitUsePrecedence, join(r.pos, p.t.vec_last(names.items)))
+        p.t.set_child_opt(n, .Trait, r.trait_name)
+        p.t.set_tok_opt(n, .DoubleColonTkn, r.double_colon)
+        p.t.set_child(n, .Method, r.method)
+        p.t.set_tok(n, .InsteadofTkn, insteadof)
+        p.t.set_list(n, .Insteadof, move names.items)
+        p.t.set_tok_list(n, .SeparatorTkns, move names.seps)
+    } else if p.at(T_AS) {
+        let as_tkn = p.bump()
+        n = p.t.node(.StmtTraitUseAlias, .None)
+        p.t.set_child_opt(n, .Trait, r.trait_name)
+        p.t.set_tok_opt(n, .DoubleColonTkn, r.double_colon)
+        p.t.set_child(n, .Method, r.method)
+        if is_member_modifier(p.kind) {
+            let tok = p.bump()
+            let modifier = p.ident(tok)
+            if is_identifier(p.kind) {
+                let alias = p.bump()
+                p.t.set_pos(n, join(r.pos, .Some(p.t.tok_pos(alias))))
+                let id = p.ident(alias)
+                p.t.set_child(n, .Alias, id)
+            } else {
+                p.t.set_pos(n, join(r.pos, p.t.pos(modifier)))
+            }
+            p.t.set_child(n, .Modifier, modifier)
+        } else if p.kind == T_STRING || is_reserved_non_modifier(p.kind) {
+            let alias = p.bump()
+            p.t.set_pos(n, join(r.pos, .Some(p.t.tok_pos(alias))))
+            let id = p.ident(alias)
+            p.t.set_child(n, .Alias, id)
+        } else {
+            fail p.err()
+        }
+        p.t.set_tok(n, .AsTkn, as_tkn)
+    } else {
+        fail p.err()
+    }
+    let semi = p.expect(SEMI)?
+    p.t.set_tok(n, .SemiColonTkn, semi)
+    n
+}

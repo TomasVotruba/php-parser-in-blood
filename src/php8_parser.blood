@@ -1,0 +1,332 @@
+// Hand-written PHP 8 parser reproducing the Go goyacc grammar `internal/php8/php8.y`:
+// recursive descent for statements, precedence climbing for expressions.
+// Port of php-parser-in-rust `src/php8/mod.rs`.
+namespace php_parser
+
+/// Parse `src` with the php8 grammar.
+pub fn php8_parse(move src: Vec<u8>, version: Version) -> ParseResult {
+    let p = Parser.new(move src, version)
+    let root = p.start()
+    let tree = std.mem.replace(mut p.t, Tree.new([]))
+    if !p.syntax_error {
+        let errors = std.mem.take(mut p.lexer.errors)
+        return ParseResult { tree, root, errors }
+    }
+    // Syntax errors: the goyacc automaton gives the exact messages, the order of
+    // lexer and parser errors, and whether Go recovered at all.
+    let outcome = recognize(tree.src.clone(), version)
+    if outcome.aborted { root = .None }
+    ParseResult { tree, root, errors: std.mem.take(mut outcome.errors) }
+}
+
+/// Signals a syntax error unwinding to the statement list that recovers from it.
+@derive(Copy)
+pub struct Unwind {
+    pub code: u8 = 0
+}
+
+pub const EOF: i32 = 0
+pub const SEMI: i32 = ';'
+pub const COLON: i32 = ':'
+pub const COMMA: i32 = ','
+pub const DOT: i32 = '.'
+pub const LPAREN: i32 = '('
+pub const RPAREN: i32 = ')'
+pub const LBRACKET: i32 = '['
+pub const RBRACKET: i32 = ']'
+pub const LBRACE: i32 = '{'
+pub const RBRACE: i32 = '}'
+pub const QUESTION: i32 = '?'
+pub const AMP: i32 = '&'
+pub const PIPE: i32 = '|'
+pub const CARET: i32 = '^'
+pub const PLUS: i32 = '+'
+pub const MINUS: i32 = '-'
+pub const STAR: i32 = '*'
+pub const SLASH: i32 = '/'
+pub const PERCENT: i32 = '%'
+pub const LT: i32 = '<'
+pub const GT: i32 = '>'
+pub const EQ: i32 = '='
+pub const BANG: i32 = '!'
+pub const TILDE: i32 = '~'
+pub const AT: i32 = '@'
+pub const DOLLAR: i32 = '$'
+pub const DQUOTE: i32 = '"'
+pub const BACKTICK: i32 = '`'
+
+// Terminators of a statement list, a bit set.
+pub const TERM_EOF: u16 = 1
+pub const TERM_RBRACE: u16 = 2
+pub const TERM_ALT_IF: u16 = 4
+pub const TERM_ENDIF: u16 = 8
+pub const TERM_CASE: u16 = 16
+pub const TERM_ENDWHILE: u16 = 32
+pub const TERM_ENDFOR: u16 = 64
+pub const TERM_ENDFOREACH: u16 = 128
+pub const TERM_ENDDECLARE: u16 = 256
+
+pub struct Parser {
+    pub t: Tree
+    pub lexer: Lexer
+    /// Current token.
+    pub tok: u32 = 0
+    /// Grammar symbol of the current token, after the Go `Lex` rewrites of `&` and `enum`.
+    pub kind: i32 = 0
+    /// Raw tokens lexed after the current one, from `ahead_at`.
+    pub ahead: Vec<u32> = []
+    pub ahead_at: u64 = 0
+    /// Number of tokens consumed so far.
+    pub index: u32 = 0
+    pub syntax_error: bool = false
+    /// Go gave up: an error left no state to recover in.
+    pub aborted: bool = false
+}
+
+/// `ParserSeparatedList` of the Go parser; an empty Vec stands for Go's nil.
+pub struct SepList {
+    pub items: Vec<u32> = []
+    pub seps: Vec<u32> = []
+}
+
+pub fn SepList.one(x: u32) -> SepList { SepList { items: [x] } }
+
+pub fn Parser.new(move src: Vec<u8>, version: Version) -> Parser {
+    let t = Tree.new(move src)
+    let lexer = Lexer.new(t, version)
+    let p = Parser { t, lexer }
+    p.tok = p.lexer.lex(mut p.t)
+    p.kind = p.kind_of_current()
+    p
+}
+
+pub fn Parser.start(mut p: Parser) -> Option<u32> {
+    let stmts: Vec<u32> = []
+    let ok = try {
+        p.stmt_list(mut stmts, TERM_EOF, true, false)?
+        true
+    } catch { Unwind { .. } => false }
+    if !ok { return .None }
+    let end = p.t.tok(p.tok)
+    end.has_value = false
+    let end_tkn = p.t.add_token(end)
+    let n = p.t.node(.Root, p.t.pos_vec(stmts))
+    p.t.set_children(n, .Stmts, move stmts)
+    p.t.set_tok(n, .EndTkn, end_tkn)
+    .Some(n)
+}
+
+// ---- tokens ----
+
+pub fn Parser.raw_ahead(mut p: Parser, n: u64) -> u32 {
+    while p.ahead.len() - p.ahead_at <= n {
+        let tok = p.lexer.lex(mut p.t)
+        p.ahead.push(tok)
+    }
+    p.ahead[p.ahead_at + n]
+}
+
+/// The Go `Lex` rewrite of token `tok`, given the id of the raw token after it.
+pub fn Parser.rewrite(p: Parser, tok: u32, next: i32) -> i32 {
+    let id = p.t.tok_id(tok)
+    if id == AMP {
+        if next != T_VARIABLE && next != T_ELLIPSIS { return T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG }
+    } else if id == T_STRING && next == T_STRING && p.t.tok_is_ci(tok, "enum") {
+        return T_ENUM
+    }
+    id
+}
+
+pub fn Parser.kind_of_current(mut p: Parser) -> i32 {
+    let id = p.t.tok_id(p.tok)
+    if id != AMP && id != T_STRING { return id }
+    let next = p.raw_ahead(0)
+    let next_id = p.t.tok_id(next)
+    p.rewrite(p.tok, next_id)
+}
+
+/// Grammar symbol of the `n`th token after the current one.
+pub fn Parser.peek(mut p: Parser, n: u64) -> i32 {
+    let tok = p.raw_ahead(n)
+    let id = p.t.tok_id(tok)
+    if id != AMP && id != T_STRING { return id }
+    let next = p.raw_ahead(n + 1)
+    let next_id = p.t.tok_id(next)
+    p.rewrite(tok, next_id)
+}
+
+/// Consume the current token.
+pub fn Parser.bump(mut p: Parser) -> u32 {
+    let next: u32 = 0
+    if p.ahead_at < p.ahead.len() {
+        next = p.ahead[p.ahead_at]
+        p.ahead_at += 1
+        if p.ahead_at == p.ahead.len() {
+            p.ahead.clear()
+            p.ahead_at = 0
+        }
+    } else {
+        next = p.lexer.lex(mut p.t)
+    }
+    let tok = p.tok
+    p.tok = next
+    p.kind = p.kind_of_current()
+    p.index += 1
+    tok
+}
+
+pub fn Parser.at(p: Parser, kind: i32) -> bool { p.kind == kind }
+
+pub fn Parser.eat(mut p: Parser, kind: i32) -> Option<u32> {
+    if p.kind == kind { .Some(p.bump()) } else { .None }
+}
+
+pub fn Parser.expect(mut p: Parser, kind: i32) -> u32 fails { Unwind } {
+    if p.kind != kind { fail p.err() }
+    p.bump()
+}
+
+/// Mark a syntax error; `fail p.err()` unwinds.
+pub fn Parser.err(mut p: Parser) -> Unwind {
+    p.syntax_error = true
+    Unwind {}
+}
+
+// ---- statement lists ----
+
+pub fn Parser.is_term(p: Parser, terms: u16) -> bool {
+    let bit: u16 = match p.kind {
+        EOF => TERM_EOF,
+        RBRACE => TERM_RBRACE | TERM_CASE,
+        T_ELSEIF | T_ELSE => TERM_ALT_IF,
+        T_ENDIF => TERM_ALT_IF | TERM_ENDIF,
+        T_CASE | T_DEFAULT | T_ENDSWITCH => TERM_CASE,
+        T_ENDWHILE => TERM_ENDWHILE,
+        T_ENDFOR => TERM_ENDFOR,
+        T_ENDFOREACH => TERM_ENDFOREACH,
+        T_ENDDECLARE => TERM_ENDDECLARE,
+        _ => 0,
+    }
+    terms & bit != 0
+}
+
+/// Statements until one of `terms`. A syntax error inside is recovered from the
+/// way goyacc does: the statement is dropped and tokens are discarded until one
+/// that continues the list.
+pub fn Parser.stmt_list(mut p: Parser, mut stmts: Vec<u32>, terms: u16, top: bool, recovering_at_start: bool) fails { Unwind } {
+    let recovering = recovering_at_start
+    loop {
+        if recovering {
+            while !p.is_term(terms) && !is_stmt_start(p.kind, top) {
+                if p.kind == EOF {
+                    p.aborted = true
+                    fail Unwind {}
+                }
+                p.bump()
+            }
+            recovering = false
+        }
+        if p.is_term(terms) { return }
+        let start = p.index
+        let ok = try {
+            let stmt = p.statement_in_list(top)?
+            stmts.push(stmt)
+            true
+        } catch { Unwind { .. } => false }
+        if !ok {
+            if p.aborted { fail Unwind {} }
+            if p.index == start {
+                if p.kind == EOF {
+                    p.aborted = true
+                    fail Unwind {}
+                }
+                p.bump()
+            }
+            recovering = true
+        }
+    }
+}
+
+// ---- helpers ----
+
+pub fn Parser.ident(mut p: Parser, tok: u32) -> u32 {
+    let n = p.t.node(.Identifier, p.t.pos_token(tok))
+    p.t.set_value(n, .Value, tok)
+    p.t.set_tok(n, .IdentifierTkn, tok)
+    n
+}
+
+/// Set list field `f` unless the list is empty (Go nil).
+pub fn Tree.set_list(mut t: Tree, n: u32, f: Field, move v: Vec<u32>) {
+    if !v.is_empty() { t.set_children(n, f, move v) }
+}
+
+/// Set token list field `f` unless the list is empty (Go nil).
+pub fn Tree.set_tok_list(mut t: Tree, n: u32, f: Field, move v: Vec<u32>) {
+    if !v.is_empty() { t.set_toks(n, f, move v) }
+}
+
+/// Tokens goyacc can shift at the start of a top or inner statement.
+pub fn is_stmt_start(kind: i32, top: bool) -> bool {
+    match kind {
+        T_CONST | T_USE | T_NAMESPACE => top,
+        T_INLINE_HTML | T_ECHO | T_DO | T_WHILE | T_FOR | T_FOREACH | T_DECLARE | T_SWITCH
+            | T_BREAK | T_CONTINUE | T_GOTO | T_RETURN | T_TRY | T_GLOBAL | T_UNSET
+            | T_HALT_COMPILER | T_CLASS | T_TRAIT | T_INTERFACE | T_ABSTRACT | T_FINAL
+            | T_READONLY | T_ENUM | T_VOID_CAST | T_IF | LBRACE | SEMI => true,
+        _ => is_expr_start(kind),
+    }
+}
+
+/// FIRST(expr) of the grammar.
+pub fn is_expr_start(kind: i32) -> bool {
+    match kind {
+        T_INCLUDE | T_INCLUDE_ONCE | T_EXIT | T_LNUMBER | T_DNUMBER | T_STRING | T_VARIABLE
+            | T_CONSTANT_ENCAPSED_STRING | T_FUNCTION | T_FN | T_THROW | T_ISSET | T_EMPTY
+            | T_LIST | T_ARRAY | T_CLASS_C | T_TRAIT_C | T_METHOD_C | T_FUNC_C | T_LINE
+            | T_FILE | T_START_HEREDOC | T_NS_C | T_DIR | T_EVAL | T_REQUIRE | T_REQUIRE_ONCE
+            | T_NEW | T_CLONE | T_PRINT | T_YIELD | T_STATIC | T_INC | T_DEC | T_YIELD_FROM
+            | T_INT_CAST | T_DOUBLE_CAST | T_STRING_CAST | T_ARRAY_CAST | T_OBJECT_CAST
+            | T_BOOL_CAST | T_UNSET_CAST | T_MATCH | T_ATTRIBUTE | T_NAME_RELATIVE
+            | T_NAME_QUALIFIED | T_NAME_FULLY_QUALIFIED | DQUOTE | BACKTICK | LPAREN
+            | LBRACKET | MINUS | PLUS | BANG | TILDE | AT | DOLLAR => true,
+        _ => false,
+    }
+}
+
+/// `semi_reserved`: keywords usable as identifiers, e.g. method names.
+pub fn is_semi_reserved(kind: i32) -> bool {
+    if is_reserved_non_modifier(kind) { return true }
+    match kind {
+        T_STATIC | T_ABSTRACT | T_FINAL | T_PRIVATE | T_PROTECTED | T_PUBLIC | T_READONLY => true,
+        _ => false,
+    }
+}
+
+/// `identifier`: T_STRING or a semi-reserved keyword.
+pub fn is_identifier(kind: i32) -> bool { kind == T_STRING || is_semi_reserved(kind) }
+
+pub fn is_reserved_non_modifier(kind: i32) -> bool {
+    match kind {
+        T_INCLUDE | T_INCLUDE_ONCE | T_EVAL | T_REQUIRE | T_REQUIRE_ONCE | T_LOGICAL_OR
+            | T_LOGICAL_XOR | T_LOGICAL_AND | T_INSTANCEOF | T_NEW | T_CLONE | T_EXIT | T_IF
+            | T_ELSEIF | T_ELSE | T_ENDIF | T_ECHO | T_DO | T_WHILE | T_ENDWHILE | T_FOR
+            | T_ENDFOR | T_FOREACH | T_ENDFOREACH | T_DECLARE | T_ENDDECLARE | T_AS | T_TRY
+            | T_CATCH | T_FINALLY | T_THROW | T_USE | T_INSTEADOF | T_GLOBAL | T_VAR | T_UNSET
+            | T_ISSET | T_EMPTY | T_CONTINUE | T_GOTO | T_FUNCTION | T_CONST | T_RETURN
+            | T_PRINT | T_YIELD | T_LIST | T_SWITCH | T_ENDSWITCH | T_CASE | T_DEFAULT
+            | T_BREAK | T_ARRAY | T_CALLABLE | T_EXTENDS | T_IMPLEMENTS | T_NAMESPACE
+            | T_TRAIT | T_INTERFACE | T_CLASS | T_CLASS_C | T_TRAIT_C | T_FUNC_C | T_METHOD_C
+            | T_LINE | T_FILE | T_DIR | T_NS_C | T_FN | T_MATCH | T_ENUM => true,
+        _ => false,
+    }
+}
+
+/// `member_modifier` tokens.
+pub fn is_member_modifier(kind: i32) -> bool {
+    match kind {
+        T_PUBLIC | T_PROTECTED | T_PRIVATE | T_STATIC | T_ABSTRACT | T_FINAL | T_READONLY
+            | T_PUBLIC_SET | T_PROTECTED_SET | T_PRIVATE_SET => true,
+        _ => false,
+    }
+}
