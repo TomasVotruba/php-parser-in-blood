@@ -1,0 +1,229 @@
+// The goyacc automaton of the Go php8 grammar without semantic actions. It only
+// runs on input with syntax errors, to report them exactly like Go: verbose
+// messages, positions, interleaving with lexer errors, and aborted parses.
+// Port of php-parser-in-rust `src/php8/recognizer.rs`.
+namespace php_parser
+
+priv const YY_FLAG: i32 = -1000
+priv const YY_EOF_CODE: i32 = 1
+priv const YY_ERR_CODE: i32 = 2
+priv const YY_TOKSTART: i32 = 4
+
+pub struct Outcome {
+    pub errors: Vec<ParseError>
+    pub aborted: bool
+}
+
+/// Port of the Go `Parser.Lex` wrapper around the lexer.
+priv struct RecInput {
+    t: Tree
+    lexer: Lexer
+    peeked: Option<u32> = .None
+    current: Option<Pos> = .None
+    errors: Vec<ParseError> = []
+}
+
+priv fn RecInput.lex_raw(mut r: RecInput) -> u32 {
+    let tok = r.lexer.lex(mut r.t)
+    for e in move std.mem.take(mut r.lexer.errors) { r.errors.push(move e) }
+    tok
+}
+
+priv fn RecInput.peek_id(mut r: RecInput) -> i32 {
+    if r.peeked is .Some(tok) { return r.t.tok_id(tok) }
+    let tok = r.lex_raw()
+    r.peeked = .Some(tok)
+    r.t.tok_id(tok)
+}
+
+priv fn RecInput.lex(mut r: RecInput) -> i32 {
+    let tok: u32 = 0
+    if r.peeked is .Some(x) {
+        tok = x
+        r.peeked = .None
+    } else {
+        tok = r.lex_raw()
+    }
+    r.current = r.t.tpos(tok)
+    let id = r.t.tok_id(tok)
+    if id == AMP {
+        let next = r.peek_id()
+        if next != T_VARIABLE && next != T_ELLIPSIS { return T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG }
+    }
+    if id == T_STRING && r.t.tok_is_ci(tok, "enum") && r.peek_id() == T_STRING { return T_ENUM }
+    id
+}
+
+priv fn yy_act(i: i32) -> i32 { YY_ACT[i.to_u64()].to_i32() }
+
+priv fn yy_chk(i: i32) -> i32 { YY_CHK[i.to_u64()].to_i32() }
+
+priv fn yy_pact(i: i32) -> i32 { YY_PACT[i.to_u64()].to_i32() }
+
+priv fn yy_def(i: i32) -> i32 { YY_DEF[i.to_u64()].to_i32() }
+
+priv fn yy_exca(i: u64) -> i32 { YY_EXCA[i].to_i32() }
+
+/// goyacc `yylex1`: external token id to internal symbol number.
+priv fn yy_symbol(c: i32) -> i32 {
+    let token: i32 = 0
+    if c <= 0 {
+        token = YY_TOK1[0].to_i32()
+    } else if c.to_u64() < YY_TOK1.len() {
+        token = YY_TOK1[c.to_u64()].to_i32()
+    } else if c >= YY_PRIVATE && (c - YY_PRIVATE).to_u64() < YY_TOK2.len() {
+        token = YY_TOK2[(c - YY_PRIVATE).to_u64()].to_i32()
+    }
+    if token == 0 { YY_TOK2[1].to_i32() } else { token }
+}
+
+priv fn yy_tokname(c: i32) -> str {
+    if c >= 1 && (c - 1).to_u64() < YY_TOKNAMES.len() {
+        let name = YY_TOKNAMES[(c - 1).to_u64()]
+        if !name.is_empty() { return name.clone() }
+    }
+    "tok-$c"
+}
+
+/// Index of the exception table entries of `state`.
+priv fn yy_exca_start(state: i32) -> u64 {
+    let i: u64 = 0
+    while !(yy_exca(i) == -1 && yy_exca(i + 1) == state) { i += 2 }
+    i + 2
+}
+
+/// goyacc `yyErrorMessage` with `yyErrorVerbose`.
+priv fn yy_error_message(state: i32, look_ahead: i32) -> str {
+    let res = "syntax error: unexpected ${yy_tokname(look_ahead)}"
+    let expected: Vec<i32> = []
+    let base = yy_pact(state)
+    let tok = YY_TOKSTART
+    while (tok - 1).to_u64() < YY_TOKNAMES.len() {
+        let n = base + tok
+        if n >= 0 && n < YY_LAST && yy_chk(yy_act(n)) == tok {
+            if expected.len() == 4 { return res }
+            expected.push(tok)
+        }
+        tok += 1
+    }
+    if yy_def(state) == -2 {
+        let i = yy_exca_start(state)
+        while yy_exca(i) >= 0 {
+            let t = yy_exca(i)
+            if t >= YY_TOKSTART && yy_exca(i + 1) != 0 {
+                if expected.len() == 4 { return res }
+                expected.push(t)
+            }
+            i += 2
+        }
+        if yy_exca(i + 1) != 0 { return res }
+    }
+    for i in 0..expected.len() {
+        res.push(if i == 0 { ", expecting " } else { " or " })
+        res.push(yy_tokname(expected[i]))
+    }
+    res
+}
+
+/// Run the goyacc driver over `src`.
+pub fn recognize(move src: Vec<u8>, version: Version) -> Outcome {
+    let t = Tree.new(move src)
+    let lexer = Lexer.new(t, version)
+    let input = RecInput { t, lexer }
+    let stack: Vec<i32> = Vec.with_capacity(64)
+    let state: i32 = 0
+    let ch: i32 = -1
+    let token: i32 = -1
+    let errflag: i32 = 0
+    let aborted = false
+    let push = true
+    loop {
+        // yystack
+        if push { stack.push(state) }
+        push = true
+        // yynewstate
+        let n = yy_pact(state)
+        if n > YY_FLAG {
+            if ch < 0 {
+                ch = input.lex()
+                token = yy_symbol(ch)
+            }
+            n += token
+            if n >= 0 && n < YY_LAST {
+                let next = yy_act(n)
+                if yy_chk(next) == token {
+                    ch = -1
+                    token = -1
+                    state = next
+                    if errflag > 0 { errflag -= 1 }
+                    continue
+                }
+            }
+        }
+        // yydefault
+        n = yy_def(state)
+        if n == -2 {
+            if ch < 0 {
+                ch = input.lex()
+                token = yy_symbol(ch)
+            }
+            let i = yy_exca_start(state)
+            loop {
+                let x = yy_exca(i)
+                if x < 0 || x == token { break }
+                i += 2
+            }
+            n = yy_exca(i + 1)
+            if n < 0 { break }
+        }
+        if n == 0 {
+            if errflag == 3 {
+                if token == YY_EOF_CODE {
+                    aborted = true
+                    break
+                }
+                ch = -1
+                token = -1
+                push = false
+                continue
+            }
+            if errflag == 0 {
+                let msg = yy_error_message(state, token)
+                let cur = input.current
+                input.errors.push(ParseError { msg, has_pos: cur.is_some(), pos: cur ?? Pos {} })
+            }
+            errflag = 3
+            let recovered = false
+            while stack.len() > 0 {
+                let top = stack[stack.len() - 1]
+                let m = yy_pact(top) + YY_ERR_CODE
+                if m >= 0 && m < YY_LAST {
+                    let next = yy_act(m)
+                    if yy_chk(next) == YY_ERR_CODE {
+                        state = next
+                        recovered = true
+                        break
+                    }
+                }
+                stack.truncate(stack.len() - 1)
+            }
+            if recovered { continue }
+            aborted = true
+            break
+        }
+        // reduce by production n
+        let len = YY_R2[n.to_u64()].to_u64()
+        stack.truncate(stack.len() - len)
+        let lhs = YY_R1[n.to_u64()].to_i32()
+        let go = YY_PGO[lhs.to_u64()].to_i32()
+        let top: i32 = if stack.len() > 0 { stack[stack.len() - 1] } else { 0 }
+        let j = go + top + 1
+        if j >= YY_LAST {
+            state = yy_act(go)
+        } else {
+            let s = yy_act(j)
+            state = if yy_chk(s) != -lhs { yy_act(go) } else { s }
+        }
+    }
+    Outcome { errors: std.mem.take(mut input.errors), aborted }
+}

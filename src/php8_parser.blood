@@ -7,10 +7,16 @@ namespace php_parser
 pub fn php8_parse(move src: Vec<u8>, version: Version) -> ParseResult {
     let p = Parser.new(move src, version)
     let root = p.start()
-    let errors = std.mem.take(mut p.lexer.errors)
-    // TODO: on syntax errors Rust re-runs the goyacc recognizer for the exact Go messages.
     let tree = std.mem.replace(mut p.t, Tree.new([]))
-    ParseResult { tree, root, errors }
+    if !p.syntax_error {
+        let errors = std.mem.take(mut p.lexer.errors)
+        return ParseResult { tree, root, errors }
+    }
+    // Syntax errors: the goyacc automaton gives the exact messages, the order of
+    // lexer and parser errors, and whether Go recovered at all.
+    let outcome = recognize(tree.src.clone(), version)
+    if outcome.aborted { root = .None }
+    ParseResult { tree, root, errors: std.mem.take(mut outcome.errors) }
 }
 
 /// Signals a syntax error unwinding to the statement list that recovers from it.
