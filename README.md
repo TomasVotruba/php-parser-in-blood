@@ -10,12 +10,12 @@ Parsing the full Laravel framework (`src/` + Composer `vendor/`, 17944 files) on
 
 | Parser | Avg | Peak mem |
 |:-------|----:|---------:|
-| php-parser-in-blood | 311 ms | 116 MB |
-| [php-parser-in-rust](https://github.com/rectorphp/php-parser-in-rust) | 317 ms | 88 MB |
-| [php-parser-in-go](https://github.com/rectorphp/php-parser-in-go) | 1947 ms | 4461 MB |
+| php-parser-in-blood | 266 ms | 110 MB |
+| [php-parser-in-rust](https://github.com/rectorphp/php-parser-in-rust) | 269 ms | 82 MB |
+| [php-parser-in-go](https://github.com/rectorphp/php-parser-in-go) | 1663 ms | 4461 MB |
 
 - All three benchmarks read the files while timing.
-- CI runners vary a lot: three runs of the same commit gave Blood 417, 386 and 311 ms and Rust 417, 361 and 317 ms. On a laptop (Ryzen AI 9 HX 370, `kimai/vendor`, 14910 files) Blood takes 840 ms on 1 core and 226 ms on 4, Rust 977 ms and 262 ms.
+- CI runners vary a lot: two runs of the same commit gave Blood 308 and 266 ms and Rust 316 and 269 ms. On a laptop (Ryzen AI 9 HX 370, `kimai/vendor`, 14910 files) Blood takes 840 ms on 1 core and 226 ms on 4, Rust 977 ms and 262 ms.
 - The Blood binary is built with thin LTO and PGO trained on `tests/fixtures/php8` (`tools/build-release.sh`). The Rust one is a plain `cargo build --release`.
 - The Go benchmark runs with the GC disabled, which explains most of its memory.
 
