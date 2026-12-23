@@ -18,6 +18,7 @@ pub struct AltBlock {
 }
 
 /// `foreach_variable`; a by-reference variable comes back with its `&`.
+@derive(Copy)
 pub struct ForeachVar {
     pub amp: Option<u32>
     pub var: u32
@@ -381,15 +382,15 @@ pub fn Parser.alt_if_statement(mut p: Parser, if_tkn: u32, c: Paren) -> u32 fail
     let else_ifs: Vec<u32> = []
     while p.at(T_ELSEIF) {
         let elseif = p.bump()
-        let c = p.paren_expr()?
+        let ec = p.paren_expr()?
         let colon = p.expect(COLON)?
         let stmts: Vec<u32> = []
         p.stmt_list(mut stmts, TERM_ALT_IF, false, false)?
         let e = p.t.node(.StmtElseIf, p.t.pos_token_vec(elseif, stmts))
         p.t.set_tok(e, .ElseIfTkn, elseif)
-        p.t.set_tok(e, .OpenParenthesisTkn, c.open)
-        p.t.set_child(e, .Cond, c.expr)
-        p.t.set_tok(e, .CloseParenthesisTkn, c.close)
+        p.t.set_tok(e, .OpenParenthesisTkn, ec.open)
+        p.t.set_child(e, .Cond, ec.expr)
+        p.t.set_tok(e, .CloseParenthesisTkn, ec.close)
         p.t.set_tok(e, .ColonTkn, colon)
         let body = p.stmt_list_node(move stmts)
         p.t.set_child(e, .Stmt, body)

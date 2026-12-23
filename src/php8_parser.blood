@@ -20,6 +20,7 @@ pub fn php8_parse(move src: Vec<u8>, version: Version) -> ParseResult {
 }
 
 /// Signals a syntax error unwinding to the statement list that recovers from it.
+@derive(Copy)
 pub struct Unwind {
     pub code: u8 = 0
 }
@@ -257,12 +258,12 @@ pub fn Parser.ident(mut p: Parser, tok: u32) -> u32 {
 
 /// Set list field `f` unless the list is empty (Go nil).
 pub fn Tree.set_list(mut t: Tree, n: u32, f: Field, move v: Vec<u32>) {
-    if !v.is_empty() { t.set(n, f, .Children(v)) }
+    if !v.is_empty() { t.set_children(n, f, move v) }
 }
 
 /// Set token list field `f` unless the list is empty (Go nil).
 pub fn Tree.set_tok_list(mut t: Tree, n: u32, f: Field, move v: Vec<u32>) {
-    if !v.is_empty() { t.set(n, f, .Toks(v)) }
+    if !v.is_empty() { t.set_toks(n, f, move v) }
 }
 
 /// Tokens goyacc can shift at the start of a top or inner statement.

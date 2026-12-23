@@ -1445,7 +1445,7 @@ pub fn Parser.encaps_var_offset(mut p: Parser) -> u32 fails { Unwind } {
         // `-` and the number are adjacent in the source
         let start = p.t.tok(minus).value_start
         let end = p.t.tok(num).value_end
-        p.t.set(n, .Value, .Bytes(start, end))
+        p.t.set_bytes(n, .Value, start, end)
         return n
     }
     if kind == T_VARIABLE {

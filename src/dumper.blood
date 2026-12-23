@@ -99,22 +99,21 @@ pub fn Dumper.dump_tok(mut d: Dumper, t: Tree, n: u32, f: Field) {
 
 pub fn Dumper.dump_toks(mut d: Dumper, t: Tree, n: u32, f: Field) {
     if !d.with_tokens { return }
-    for s in t.nodes[n.to_u64()].slots {
-        if s.field == f {
-            if s.val is .Toks(xs) {
-                d.line(f.name())
-                if xs.is_empty() {
-                    d.out.push_str(": []*token.Token{},\n")
-                    return
-                }
-                d.out.push_str(": []*token.Token{\n")
-                d.indent += 1
-                for i in xs { d.dump_token(t, "", t.tokens[i.to_u64()]) }
-                d.indent -= 1
-                d.line("},\n")
-            }
+    let s = t.find(n, f)
+    if s == NO_SLOT { return }
+    let x = t.slots[s.to_u64()]
+    if x.kind == .Toks {
+        let xs = t.lists[x.a.to_u64()]
+        d.line(f.name())
+        if xs.is_empty() {
+            d.out.push_str(": []*token.Token{},\n")
             return
         }
+        d.out.push_str(": []*token.Token{\n")
+        d.indent += 1
+        for i in xs { d.dump_token(t, "", t.tokens[i.to_u64()]) }
+        d.indent -= 1
+        d.line("},\n")
     }
 }
 
@@ -126,39 +125,36 @@ pub fn Dumper.dump_child(mut d: Dumper, t: Tree, n: u32, f: Field) {
 }
 
 pub fn Dumper.dump_children(mut d: Dumper, t: Tree, n: u32, f: Field) {
-    for s in t.nodes[n.to_u64()].slots {
-        if s.field == f {
-            if s.val is .Children(xs) {
-                d.line(f.name())
-                if xs.is_empty() {
-                    d.out.push_str(": []ast.Vertex{},\n")
-                    return
-                }
-                d.out.push_str(": []ast.Vertex{\n")
-                d.indent += 1
-                for c in xs {
-                    d.tabs()
-                    d.dump_node(t, c)
-                }
-                d.indent -= 1
-                d.line("},\n")
-            }
+    let s = t.find(n, f)
+    if s == NO_SLOT { return }
+    let x = t.slots[s.to_u64()]
+    if x.kind == .Children {
+        let xs = t.lists[x.a.to_u64()]
+        d.line(f.name())
+        if xs.is_empty() {
+            d.out.push_str(": []ast.Vertex{},\n")
             return
         }
+        d.out.push_str(": []ast.Vertex{\n")
+        d.indent += 1
+        for c in xs {
+            d.tabs()
+            d.dump_node(t, c)
+        }
+        d.indent -= 1
+        d.line("},\n")
     }
 }
 
 pub fn Dumper.dump_bytes(mut d: Dumper, t: Tree, n: u32, f: Field) {
-    for s in t.nodes[n.to_u64()].slots {
-        if s.field == f {
-            if s.val is .Bytes(a, b) {
-                d.line(f.name())
-                d.out.push_str(": []byte(")
-                go_quote(t.src[a.to_u64()..b.to_u64()], mut d.out)
-                d.out.push_str("),\n")
-            }
-            return
-        }
+    let s = t.find(n, f)
+    if s == NO_SLOT { return }
+    let x = t.slots[s.to_u64()]
+    if x.kind == .Bytes {
+        d.line(f.name())
+        d.out.push_str(": []byte(")
+        go_quote(t.src[x.a.to_u64()..x.b.to_u64()], mut d.out)
+        d.out.push_str("),\n")
     }
 }
 

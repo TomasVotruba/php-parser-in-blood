@@ -39,7 +39,7 @@ priv fn split(mut t: Tree, name: u32, offset_at_start: u64, free_floating: bool,
         let string_tkn = t.add_token(part_tok)
         let part = t.node(.NamePart, .Some(at))
         t.set_tok(part, .StringTkn, string_tkn)
-        t.set(part, .Value, .Bytes((vs + offset).to_u32(), (vs + end).to_u32()))
+        t.set_bytes(part, .Value, (vs + offset).to_u32(), (vs + end).to_u32())
         parts.push(part)
         if end == len { return }
         let sep = t.add_token(Token {
