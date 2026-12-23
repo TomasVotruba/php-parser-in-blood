@@ -30,7 +30,7 @@ pub struct TraitMethodRef {
 }
 
 pub fn is_type_start(kind: i32) -> bool {
-    kind == QUESTION || kind == LPAREN || kind == T_ARRAY || kind == T_CALLABLE || kind == T_STATIC || is_name(kind)
+    kind == QUESTION || kind == LPAREN || kind == T_ARRAY || kind == T_CALLABLE || kind == T_STATIC || is_name_kind(kind)
 }
 
 // ---- attributes ----
@@ -737,7 +737,7 @@ pub fn Parser.trait_use(mut p: Parser) -> u32 fails { Unwind } {
 
 pub fn Parser.trait_method_reference(mut p: Parser) -> TraitMethodRef fails { Unwind } {
     let absolute = false
-    if is_name(p.kind) {
+    if is_name_kind(p.kind) {
         absolute = p.kind != T_STRING || p.peek(0) == T_PAAMAYIM_NEKUDOTAYIM
     }
     if absolute {

@@ -1073,7 +1073,7 @@ pub fn Parser.class_name_reference(mut p: Parser) -> u32 fails { Unwind } {
     if kind == T_STATIC {
         let tok = p.bump()
         node = p.ident(tok)
-    } else if is_name(kind) {
+    } else if is_name_kind(kind) {
         node = p.name()?
     } else if kind == T_VARIABLE || kind == DOLLAR {
         node = p.simple_variable()?

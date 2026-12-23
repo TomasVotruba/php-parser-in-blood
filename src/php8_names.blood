@@ -160,6 +160,6 @@ pub fn Parser.name(mut p: Parser) -> u32 fails { Unwind } {
     }
 }
 
-pub fn is_name(kind: i32) -> bool {
+pub fn is_name_kind(kind: i32) -> bool {
     kind == T_STRING || kind == T_NAME_QUALIFIED || kind == T_NAME_FULLY_QUALIFIED || kind == T_NAME_RELATIVE
 }
