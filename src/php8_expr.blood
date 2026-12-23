@@ -1,0 +1,1456 @@
+// Expressions: precedence climbing over the `%left/%right/%nonassoc` levels of the
+// grammar, and the dereferencing chains of `variable`.
+// Port of php-parser-in-rust `src/php8/expr.rs`.
+namespace php_parser
+
+// Precedence levels of the grammar, lowest first.
+pub const PREC_INCLUDE: u8 = 1
+pub const PREC_THROW: u8 = 3
+pub const PREC_LOGICAL_OR: u8 = 4
+pub const PREC_LOGICAL_XOR: u8 = 5
+pub const PREC_LOGICAL_AND: u8 = 6
+pub const PREC_PRINT: u8 = 7
+pub const PREC_YIELD: u8 = 8
+pub const PREC_DOUBLE_ARROW: u8 = 9
+pub const PREC_YIELD_FROM: u8 = 10
+pub const PREC_ASSIGN: u8 = 11
+pub const PREC_TERNARY: u8 = 12
+pub const PREC_COALESCE: u8 = 13
+pub const PREC_BOOLEAN_OR: u8 = 14
+pub const PREC_BOOLEAN_AND: u8 = 15
+pub const PREC_BITWISE_OR: u8 = 16
+pub const PREC_BITWISE_XOR: u8 = 17
+pub const PREC_BITWISE_AND: u8 = 18
+pub const PREC_EQUALITY: u8 = 19
+pub const PREC_COMPARISON: u8 = 20
+pub const PREC_PIPE: u8 = 21
+pub const PREC_CONCAT: u8 = 22
+pub const PREC_SHIFT: u8 = 23
+pub const PREC_ADDITIVE: u8 = 24
+pub const PREC_MULTIPLICATIVE: u8 = 25
+pub const PREC_NOT: u8 = 26
+pub const PREC_INSTANCEOF: u8 = 27
+pub const PREC_UNARY: u8 = 28
+pub const PREC_POW: u8 = 29
+pub const PREC_CLONE: u8 = 31
+
+pub const ASSOC_LEFT: u8 = 0
+pub const ASSOC_RIGHT: u8 = 1
+pub const ASSOC_NONASSOC: u8 = 2
+
+/// Precedence of an infix operator, 0 when `kind` is none.
+pub fn infix_prec(kind: i32) -> u8 {
+    match kind {
+        T_LOGICAL_OR => PREC_LOGICAL_OR,
+        T_LOGICAL_XOR => PREC_LOGICAL_XOR,
+        T_LOGICAL_AND => PREC_LOGICAL_AND,
+        QUESTION => PREC_TERNARY,
+        T_COALESCE => PREC_COALESCE,
+        T_BOOLEAN_OR => PREC_BOOLEAN_OR,
+        T_BOOLEAN_AND => PREC_BOOLEAN_AND,
+        PIPE => PREC_BITWISE_OR,
+        CARET => PREC_BITWISE_XOR,
+        AMP | T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG => PREC_BITWISE_AND,
+        T_IS_EQUAL | T_IS_NOT_EQUAL | T_IS_IDENTICAL | T_IS_NOT_IDENTICAL | T_SPACESHIP => PREC_EQUALITY,
+        LT | GT | T_IS_SMALLER_OR_EQUAL | T_IS_GREATER_OR_EQUAL => PREC_COMPARISON,
+        T_PIPE => PREC_PIPE,
+        DOT => PREC_CONCAT,
+        T_SL | T_SR => PREC_SHIFT,
+        PLUS | MINUS => PREC_ADDITIVE,
+        STAR | SLASH | PERCENT => PREC_MULTIPLICATIVE,
+        T_INSTANCEOF => PREC_INSTANCEOF,
+        T_POW => PREC_POW,
+        _ => 0,
+    }
+}
+
+/// Associativity of an infix operator.
+pub fn infix_assoc(kind: i32) -> u8 {
+    match kind {
+        T_COALESCE | T_POW => ASSOC_RIGHT,
+        T_IS_EQUAL | T_IS_NOT_EQUAL | T_IS_IDENTICAL | T_IS_NOT_IDENTICAL | T_SPACESHIP | LT | GT
+            | T_IS_SMALLER_OR_EQUAL | T_IS_GREATER_OR_EQUAL | T_INSTANCEOF => ASSOC_NONASSOC,
+        _ => ASSOC_LEFT,
+    }
+}
+
+/// Node of a binary operator.
+pub fn binary_kind(kind: i32) -> Kind {
+    match kind {
+        T_LOGICAL_OR => .ExprBinaryLogicalOr,
+        T_LOGICAL_XOR => .ExprBinaryLogicalXor,
+        T_LOGICAL_AND => .ExprBinaryLogicalAnd,
+        T_COALESCE => .ExprBinaryCoalesce,
+        T_BOOLEAN_OR => .ExprBinaryBooleanOr,
+        T_BOOLEAN_AND => .ExprBinaryBooleanAnd,
+        PIPE => .ExprBinaryBitwiseOr,
+        CARET => .ExprBinaryBitwiseXor,
+        T_IS_EQUAL => .ExprBinaryEqual,
+        T_IS_NOT_EQUAL => .ExprBinaryNotEqual,
+        T_IS_IDENTICAL => .ExprBinaryIdentical,
+        T_IS_NOT_IDENTICAL => .ExprBinaryNotIdentical,
+        T_SPACESHIP => .ExprBinarySpaceship,
+        LT => .ExprBinarySmaller,
+        GT => .ExprBinaryGreater,
+        T_IS_SMALLER_OR_EQUAL => .ExprBinarySmallerOrEqual,
+        T_IS_GREATER_OR_EQUAL => .ExprBinaryGreaterOrEqual,
+        T_PIPE => .ExprBinaryPipe,
+        DOT => .ExprBinaryConcat,
+        T_SL => .ExprBinaryShiftLeft,
+        T_SR => .ExprBinaryShiftRight,
+        PLUS => .ExprBinaryPlus,
+        MINUS => .ExprBinaryMinus,
+        STAR => .ExprBinaryMul,
+        SLASH => .ExprBinaryDiv,
+        PERCENT => .ExprBinaryMod,
+        T_POW => .ExprBinaryPow,
+        _ => .ExprBinaryBitwiseAnd,
+    }
+}
+
+/// Node of a compound assignment operator.
+pub fn assign_kind(kind: i32) -> Kind {
+    match kind {
+        T_PLUS_EQUAL => .ExprAssignPlus,
+        T_MINUS_EQUAL => .ExprAssignMinus,
+        T_MUL_EQUAL => .ExprAssignMul,
+        T_POW_EQUAL => .ExprAssignPow,
+        T_DIV_EQUAL => .ExprAssignDiv,
+        T_CONCAT_EQUAL => .ExprAssignConcat,
+        T_MOD_EQUAL => .ExprAssignMod,
+        T_AND_EQUAL => .ExprAssignBitwiseAnd,
+        T_OR_EQUAL => .ExprAssignBitwiseOr,
+        T_XOR_EQUAL => .ExprAssignBitwiseXor,
+        T_SL_EQUAL => .ExprAssignShiftLeft,
+        T_SR_EQUAL => .ExprAssignShiftRight,
+        _ => .ExprAssignCoalesce,
+    }
+}
+
+pub fn is_assign_op(kind: i32) -> bool {
+    match kind {
+        T_PLUS_EQUAL | T_MINUS_EQUAL | T_MUL_EQUAL | T_POW_EQUAL | T_DIV_EQUAL | T_CONCAT_EQUAL
+            | T_MOD_EQUAL | T_AND_EQUAL | T_OR_EQUAL | T_XOR_EQUAL | T_SL_EQUAL | T_SR_EQUAL
+            | T_COALESCE_EQUAL => true,
+        _ => false,
+    }
+}
+
+/// What a parsed operand can be continued with, after the grammar's
+/// `variable`/`dereferencable`/`callable_expr` distinctions.
+@derive(Copy, Eq)
+pub enum Deref {
+    /// A bare name: function call, class name or constant.
+    Name,
+    /// `static` as a class name.
+    Static,
+    /// `callable_variable`.
+    Var,
+    /// Property or static property fetch: a variable that is not callable.
+    Prop,
+    /// Dereferencable and callable, not a variable: `(expr)`, array or string
+    /// literal, `new` with arguments.
+    Callable,
+    /// Class constant: dereferencable only.
+    ClassConst,
+    /// Constant: only `[` follows.
+    Const,
+    Other,
+}
+
+pub fn Deref.is_variable(k: Deref) -> bool { k == .Var || k == .Prop }
+
+/// An operand and what can continue it.
+@derive(Copy)
+pub struct Chain {
+    pub node: u32
+    pub k: Deref
+}
+
+/// `property_name` / `member_name`: a node, or `{ expr }` when `brackets`.
+@derive(Copy)
+pub struct Member {
+    pub node: u32
+    pub brackets: bool = false
+    pub open: u32 = 0
+    pub close: u32 = 0
+}
+
+pub fn Tree.member_pos(t: Tree, m: Member) -> Option<Pos> {
+    if m.brackets { t.pos_tokens(m.open, m.close) } else { t.pos(m.node) }
+}
+
+/// A `'[' array_pair_list ']'` foreach target: a list, or a variable.
+@derive(Copy)
+pub struct ShortList {
+    pub node: u32
+    pub is_variable: bool
+}
+
+/// Go `strconv.Atoi` succeeds.
+pub fn atoi(b: [u8]) -> bool {
+    let start: u64 = 0
+    if b.len() > 0 && (b[0] == '+' || b[0] == '-') { start = 1 }
+    if start >= b.len() { return false }
+    let negative = b[0] == '-'
+    let value: u64 = 0
+    // i64::MAX + 1
+    let limit: u64 = 9_223_372_036_854_775_808
+    for i in start..b.len() {
+        let c = b[i]
+        if c < '0' || c > '9' { return false }
+        let d = (c - '0').to_u64()
+        if value > (limit - d) / 10 { return false }
+        value = value * 10 + d
+    }
+    if negative { value <= limit } else { value < limit }
+}
+
+pub fn Parser.binary(mut p: Parser, kind: Kind, left: u32, op: u32, right: u32) -> u32 {
+    let n = p.t.node(kind, join(p.t.pos(left), p.t.pos(right)))
+    p.t.set_child(n, .Left, left)
+    p.t.set_tok(n, .OpTkn, op)
+    p.t.set_child(n, .Right, right)
+    n
+}
+
+pub fn Parser.assign(mut p: Parser, kind: Kind, var: u32, op: u32, expr: u32) -> u32 {
+    let n = p.t.node(kind, join(p.t.pos(var), p.t.pos(expr)))
+    p.t.set_child(n, .Var, var)
+    p.t.set_tok(n, .EqualTkn, op)
+    p.t.set_child(n, .Expr, expr)
+    n
+}
+
+/// A prefix operator node: `field` holds `tok`, `Expr` holds `expr`.
+pub fn Parser.prefix_node(mut p: Parser, kind: Kind, field: Field, tok: u32, expr: u32) -> u32 {
+    let n = p.t.node(kind, join(p.t.tpos(tok), p.t.pos(expr)))
+    p.t.set_tok(n, field, tok)
+    p.t.set_child(n, .Expr, expr)
+    n
+}
+
+/// The current prefix operator and its operand of precedence `prec`.
+priv fn Parser.prefix(mut p: Parser, kind: Kind, field: Field, prec: u8) -> u32 fails { Unwind } {
+    let tok = p.bump()
+    let expr = p.expr_bp(prec)?
+    p.prefix_node(kind, field, tok, expr)
+}
+
+pub fn Parser.expr(mut p: Parser) -> u32 fails { Unwind } { p.expr_bp(0)? }
+
+/// An expression whose operators bind tighter than a rule of precedence `ctx`.
+pub fn Parser.expr_bp(mut p: Parser, ctx: u8) -> u32 fails { Unwind } {
+    let left = p.unary()?
+    p.infix(left, ctx)?
+}
+
+/// The operator loop: goyacc shifts an operator of higher precedence than the
+/// rule `ctx` being reduced, reduces on lower, and uses associativity on a tie.
+pub fn Parser.infix(mut p: Parser, start: u32, ctx: u8) -> u32 fails { Unwind } {
+    let left = start
+    loop {
+        let kind = p.kind
+        let prec = infix_prec(kind)
+        if prec == 0 || prec < ctx { return left }
+        if prec == ctx {
+            let assoc = infix_assoc(kind)
+            if assoc == ASSOC_LEFT { return left }
+            if assoc == ASSOC_NONASSOC { fail p.err() }
+        }
+        if kind == QUESTION {
+            left = p.ternary(left)?
+            continue
+        }
+        let op = p.bump()
+        if kind == T_INSTANCEOF {
+            let class = p.class_name_reference()?
+            let n = p.t.node(.ExprInstanceOf, join(p.t.pos(left), p.t.pos(class)))
+            p.t.set_child(n, .Expr, left)
+            p.t.set_tok(n, .InstanceOfTkn, op)
+            p.t.set_child(n, .Class, class)
+            left = n
+            continue
+        }
+        let right = p.expr_bp(prec)?
+        left = p.binary(binary_kind(kind), left, op, right)
+    }
+}
+
+pub fn Parser.ternary(mut p: Parser, cond: u32) -> u32 fails { Unwind } {
+    let question = p.bump()
+    if p.at(COLON) {
+        let colon = p.bump()
+        let if_false = p.expr_bp(PREC_TERNARY)?
+        let n = p.t.node(.ExprTernary, join(p.t.pos(cond), p.t.pos(if_false)))
+        p.t.set_child(n, .Cond, cond)
+        p.t.set_tok(n, .QuestionTkn, question)
+        p.t.set_tok(n, .ColonTkn, colon)
+        p.t.set_child(n, .IfFalse, if_false)
+        return n
+    }
+    let if_true = p.expr()?
+    let colon = p.expect(COLON)?
+    let if_false = p.expr_bp(PREC_TERNARY)?
+    let n = p.t.node(.ExprTernary, join(p.t.pos(cond), p.t.pos(if_false)))
+    p.t.set_child(n, .Cond, cond)
+    p.t.set_tok(n, .QuestionTkn, question)
+    p.t.set_child(n, .IfTrue, if_true)
+    p.t.set_tok(n, .ColonTkn, colon)
+    p.t.set_child(n, .IfFalse, if_false)
+    n
+}
+
+/// `kw '(' expr ')'` of empty and eval.
+priv fn Parser.paren_call(mut p: Parser, kind: Kind, field: Field) -> u32 fails { Unwind } {
+    let tok = p.bump()
+    let open = p.expect(LPAREN)?
+    let expr = p.expr()?
+    let close = p.expect(RPAREN)?
+    let n = p.t.node(kind, p.t.pos_tokens(tok, close))
+    p.t.set_tok(n, field, tok)
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_child(n, .Expr, expr)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    n
+}
+
+/// A scalar of one token whose text is its `Value`.
+pub fn Parser.scalar(mut p: Parser, kind: Kind, field: Field, tok: u32) -> u32 {
+    let n = p.t.node(kind, p.t.pos_token(tok))
+    p.t.set_value(n, .Value, tok)
+    p.t.set_tok(n, field, tok)
+    n
+}
+
+/// Prefix operators and operands.
+pub fn Parser.unary(mut p: Parser) -> u32 fails { Unwind } {
+    let kind = p.kind
+    match kind {
+        PLUS => p.prefix(.ExprUnaryPlus, .PlusTkn, PREC_UNARY)?,
+        MINUS => p.prefix(.ExprUnaryMinus, .MinusTkn, PREC_UNARY)?,
+        BANG => p.prefix(.ExprBooleanNot, .ExclamationTkn, PREC_NOT)?,
+        TILDE => p.prefix(.ExprBitwiseNot, .TildaTkn, PREC_UNARY)?,
+        AT => p.prefix(.ExprErrorSuppress, .AtTkn, PREC_UNARY)?,
+        T_INT_CAST => p.prefix(.ExprCastInt, .CastTkn, PREC_UNARY)?,
+        T_DOUBLE_CAST => p.prefix(.ExprCastDouble, .CastTkn, PREC_UNARY)?,
+        T_STRING_CAST => p.prefix(.ExprCastString, .CastTkn, PREC_UNARY)?,
+        T_ARRAY_CAST => p.prefix(.ExprCastArray, .CastTkn, PREC_UNARY)?,
+        T_OBJECT_CAST => p.prefix(.ExprCastObject, .CastTkn, PREC_UNARY)?,
+        T_BOOL_CAST => p.prefix(.ExprCastBool, .CastTkn, PREC_UNARY)?,
+        T_UNSET_CAST => p.prefix(.ExprCastUnset, .CastTkn, PREC_UNARY)?,
+        T_CLONE => p.clone_expr()?,
+        T_PRINT => p.prefix(.ExprPrint, .PrintTkn, PREC_PRINT)?,
+        T_THROW => p.prefix(.ExprThrow, .ThrowTkn, PREC_THROW)?,
+        T_YIELD_FROM => p.prefix(.ExprYieldFrom, .YieldFromTkn, PREC_YIELD_FROM)?,
+        T_INCLUDE => p.prefix(.ExprInclude, .IncludeOnceTkn, PREC_INCLUDE)?,
+        T_INCLUDE_ONCE => p.prefix(.ExprIncludeOnce, .IncludeOnceTkn, PREC_INCLUDE)?,
+        T_REQUIRE => p.prefix(.ExprRequire, .RequireTkn, PREC_INCLUDE)?,
+        T_REQUIRE_ONCE => p.prefix(.ExprRequireOnce, .RequireOnceTkn, PREC_INCLUDE)?,
+        T_YIELD => p.yield_expr()?,
+        T_INC => {
+            let tok = p.bump()
+            let var = p.variable()?
+            let n = p.t.node(.ExprPreInc, join(p.t.tpos(tok), p.t.pos(var)))
+            p.t.set_tok(n, .IncTkn, tok)
+            p.t.set_child(n, .Var, var)
+            n
+        },
+        T_DEC => {
+            let tok = p.bump()
+            let var = p.variable()?
+            let n = p.t.node(.ExprPreDec, join(p.t.tpos(tok), p.t.pos(var)))
+            p.t.set_tok(n, .DecTkn, tok)
+            p.t.set_child(n, .Var, var)
+            n
+        },
+        T_EXIT => p.exit_expr()?,
+        T_ISSET => p.isset_expr()?,
+        T_EMPTY => p.paren_call(.ExprEmpty, .EmptyTkn)?,
+        T_EVAL => p.paren_call(.ExprEval, .EvalTkn)?,
+        T_MATCH => p.match_expr()?,
+        T_FUNCTION | T_FN => p.inline_function_with([])?,
+        T_ATTRIBUTE => {
+            let attrs = p.attributes()?
+            p.inline_function_with(move attrs)?
+        },
+        T_LIST => {
+            let list = p.list_construct()?
+            p.list_assignment(list)?
+        },
+        T_LNUMBER => {
+            let tok = p.bump()
+            p.scalar(.ScalarLnumber, .NumberTkn, tok)
+        },
+        T_DNUMBER => {
+            let tok = p.bump()
+            p.scalar(.ScalarDnumber, .NumberTkn, tok)
+        },
+        T_START_HEREDOC => p.heredoc()?,
+        BACKTICK => {
+            let open = p.bump()
+            let parts = p.encaps_list(BACKTICK)?
+            let close = p.bump()
+            let n = p.t.node(.ExprShellExec, p.t.pos_tokens(open, close))
+            p.t.set_tok(n, .OpenBacktickTkn, open)
+            p.t.set_children(n, .Parts, move parts)
+            p.t.set_tok(n, .CloseBacktickTkn, close)
+            n
+        },
+        _ => {
+            if kind == T_STATIC {
+                let next = p.peek(0)
+                if next == T_FUNCTION || next == T_FN { return p.inline_function_with([])? }
+            }
+            let c = p.chain(true)?
+            if c.k.is_variable() { return p.after_variable(c.node)? }
+            c.node
+        },
+    }
+}
+
+/// Assignments and postfix `++`/`--`, which the grammar attaches to `variable`.
+pub fn Parser.after_variable(mut p: Parser, var: u32) -> u32 fails { Unwind } {
+    let kind = p.kind
+    if kind == EQ {
+        let equal = p.bump()
+        if p.at(AMP) || p.at(T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG) {
+            let amp = p.bump()
+            let expr = p.expr_bp(PREC_BITWISE_AND)?
+            let n = p.t.node(.ExprAssignReference, join(p.t.pos(var), p.t.pos(expr)))
+            p.t.set_child(n, .Var, var)
+            p.t.set_tok(n, .EqualTkn, equal)
+            p.t.set_tok(n, .AmpersandTkn, amp)
+            p.t.set_child(n, .Expr, expr)
+            return n
+        }
+        let expr = p.expr_bp(PREC_ASSIGN)?
+        return p.assign(.ExprAssign, var, equal, expr)
+    }
+    if is_assign_op(kind) {
+        let op = p.bump()
+        let expr = p.expr_bp(PREC_ASSIGN)?
+        return p.assign(assign_kind(kind), var, op, expr)
+    }
+    if kind == T_INC {
+        let tok = p.bump()
+        let n = p.t.node(.ExprPostInc, join(p.t.pos(var), p.t.tpos(tok)))
+        p.t.set_child(n, .Var, var)
+        p.t.set_tok(n, .IncTkn, tok)
+        return n
+    }
+    if kind == T_DEC {
+        let tok = p.bump()
+        let n = p.t.node(.ExprPostDec, join(p.t.pos(var), p.t.tpos(tok)))
+        p.t.set_child(n, .Var, var)
+        p.t.set_tok(n, .DecTkn, tok)
+        return n
+    }
+    var
+}
+
+/// `clone expr`, or since PHP 8.5 a call of the function `clone()` ("clone with").
+/// A single argument without a trailing comma stays the clone expression.
+pub fn Parser.clone_expr(mut p: Parser) -> u32 fails { Unwind } {
+    let tok = p.bump()
+    if !p.at(LPAREN) {
+        let expr = p.expr_bp(PREC_CLONE)?
+        return p.prefix_node(.ExprClone, .CloneTkn, tok, expr)
+    }
+    let open = p.bump()
+    let list = SepList {}
+    let kind = p.kind
+    let next = p.peek(0)
+    // `argument_no_expr`, or `...` alone
+    let lone_argument = false
+    if kind == T_ELLIPSIS {
+        lone_argument = next == RPAREN || is_expr_start(next)
+    } else if is_identifier(kind) && next == COLON {
+        lone_argument = p.peek(1) != QUESTION
+    }
+    if kind == RPAREN {
+    } else if lone_argument {
+        list.items.push(p.argument()?)
+    } else {
+        let expr = p.expr()?
+        if !p.at(COMMA) {
+            // `clone (expr)`: continue as `expr_bp(PREC_CLONE)` would after `(expr)`
+            let close = p.expect(RPAREN)?
+            let b = p.brackets(open, expr, close)
+            let c = p.postfix(b, .Callable)?
+            let node = c.node
+            if c.k.is_variable() { node = p.after_variable(node)? }
+            let operand = p.infix(node, PREC_CLONE)?
+            return p.prefix_node(.ExprClone, .CloneTkn, tok, operand)
+        }
+        let arg = p.t.node(.Argument, p.t.pos(expr))
+        p.t.set_child(arg, .Expr, expr)
+        list.items.push(arg)
+        list.seps.push(p.bump())
+        if !p.at(RPAREN) { list.items.push(p.argument()?) }
+    }
+    if !p.at(RPAREN) {
+        while p.at(COMMA) {
+            list.seps.push(p.bump())
+            if p.at(RPAREN) { break }
+            list.items.push(p.argument()?)
+        }
+    }
+    let close = p.expect(RPAREN)?
+    let n = p.t.node(.ExprFunctionCall, p.t.pos_tokens(tok, close))
+    let function = p.name_from_string(tok)
+    p.t.set_child(n, .Function, function)
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_list(n, .Args, move list.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move list.seps)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    n
+}
+
+pub fn Parser.yield_expr(mut p: Parser) -> u32 fails { Unwind } {
+    let tok = p.bump()
+    if !is_expr_start(p.kind) {
+        let n = p.t.node(.ExprYield, p.t.pos_token(tok))
+        p.t.set_tok(n, .YieldTkn, tok)
+        return n
+    }
+    let value = p.expr_bp(PREC_YIELD)?
+    if p.at(T_DOUBLE_ARROW) {
+        let arrow = p.bump()
+        let val = p.expr_bp(PREC_DOUBLE_ARROW)?
+        let n = p.t.node(.ExprYield, join(p.t.tpos(tok), p.t.pos(val)))
+        p.t.set_tok(n, .YieldTkn, tok)
+        p.t.set_child(n, .Key, value)
+        p.t.set_tok(n, .DoubleArrowTkn, arrow)
+        p.t.set_child(n, .Val, val)
+        return n
+    }
+    let n = p.t.node(.ExprYield, join(p.t.tpos(tok), p.t.pos(value)))
+    p.t.set_tok(n, .YieldTkn, tok)
+    p.t.set_child(n, .Val, value)
+    n
+}
+
+pub fn Parser.exit_expr(mut p: Parser) -> u32 fails { Unwind } {
+    let tok = p.bump()
+    if p.at(LPAREN) {
+        let open = p.bump()
+        let expr = p.optional_expr()?
+        let close = p.expect(RPAREN)?
+        let n = p.t.node(.ExprExit, p.t.pos_tokens(tok, close))
+        p.t.set_tok(n, .ExitTkn, tok)
+        p.t.set_tok(n, .OpenParenthesisTkn, open)
+        p.t.set_child_opt(n, .Expr, expr)
+        p.t.set_tok(n, .CloseParenthesisTkn, close)
+        return n
+    }
+    let n = p.t.node(.ExprExit, p.t.pos_token(tok))
+    p.t.set_tok(n, .ExitTkn, tok)
+    n
+}
+
+pub fn Parser.isset_expr(mut p: Parser) -> u32 fails { Unwind } {
+    let tok = p.bump()
+    let open = p.expect(LPAREN)?
+    let first = p.expr()?
+    let list = SepList.one(first)
+    while p.at(COMMA) {
+        list.seps.push(p.bump())
+        if p.at(RPAREN) { break }
+        list.items.push(p.expr()?)
+    }
+    let close = p.expect(RPAREN)?
+    let n = p.t.node(.ExprIsset, p.t.pos_tokens(tok, close))
+    p.t.set_tok(n, .IssetTkn, tok)
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_list(n, .Vars, move list.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move list.seps)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    n
+}
+
+pub fn Parser.match_expr(mut p: Parser) -> u32 fails { Unwind } {
+    let tok = p.bump()
+    let open = p.expect(LPAREN)?
+    let expr = p.expr()?
+    let close = p.expect(RPAREN)?
+    let open_curly = p.expect(LBRACE)?
+    let arms = SepList {}
+    while !p.at(RBRACE) {
+        arms.items.push(p.match_arm()?)
+        if !p.at(COMMA) { break }
+        arms.seps.push(p.bump())
+    }
+    let close_curly = p.expect(RBRACE)?
+    let n = p.t.node(.ExprMatch, p.t.pos_tokens(tok, close_curly))
+    p.t.set_tok(n, .MatchTkn, tok)
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_child(n, .Expr, expr)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    p.t.set_tok(n, .OpenCurlyBracketTkn, open_curly)
+    p.t.set_list(n, .Arms, move arms.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move arms.seps)
+    p.t.set_tok(n, .CloseCurlyBracketTkn, close_curly)
+    n
+}
+
+pub fn Parser.match_arm(mut p: Parser) -> u32 fails { Unwind } {
+    if p.at(T_DEFAULT) {
+        let default = p.bump()
+        let arrow = p.expect(T_DOUBLE_ARROW)?
+        let expr = p.expr()?
+        let n = p.t.node(.MatchArm, join(p.t.tpos(default), p.t.pos(expr)))
+        p.t.set_tok(n, .DefaultTkn, default)
+        p.t.set_tok(n, .DoubleArrowTkn, arrow)
+        p.t.set_child(n, .ReturnExpr, expr)
+        return n
+    }
+    let first = p.expr()?
+    let conds = SepList.one(first)
+    while p.at(COMMA) {
+        conds.seps.push(p.bump())
+        if p.at(T_DOUBLE_ARROW) { break }
+        conds.items.push(p.expr()?)
+    }
+    let arrow = p.expect(T_DOUBLE_ARROW)?
+    let expr = p.expr()?
+    let n = p.t.node(.MatchArm, p.t.pos_vec_node(conds.items, expr))
+    p.t.set_list(n, .Exprs, move conds.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move conds.seps)
+    p.t.set_tok(n, .DoubleArrowTkn, arrow)
+    p.t.set_child(n, .ReturnExpr, expr)
+    n
+}
+
+// ---- closures ----
+
+/// `inline_function`, with optional attributes (empty for none) and `static` before it.
+pub fn Parser.inline_function_with(mut p: Parser, move attrs: Vec<u32>) -> u32 fails { Unwind } {
+    let static_tkn = p.eat(T_STATIC)
+    let node: u32 = 0
+    if p.at(T_FUNCTION) {
+        node = p.closure()?
+    } else if p.at(T_FN) {
+        node = p.arrow_function()?
+    } else {
+        fail p.err()
+    }
+    let start: Option<Pos> = .None
+    if !attrs.is_empty() {
+        start = p.t.pos(attrs[0])
+    } else if static_tkn is .Some(s) {
+        start = p.t.tpos(s)
+    } else {
+        return node
+    }
+    p.t.set_pos(node, join(start, p.t.pos(node)))
+    p.t.set_list(node, .AttrGroups, move attrs)
+    p.t.set_tok_opt(node, .StaticTkn, static_tkn)
+    node
+}
+
+pub fn Parser.closure(mut p: Parser) -> u32 fails { Unwind } {
+    let function = p.bump()
+    let amp = p.returns_ref()
+    let open = p.expect(LPAREN)?
+    let params = p.parameter_list()?
+    let close = p.expect(RPAREN)?
+    let n = p.t.node(.ExprClosure, .None)
+    if p.at(T_USE) {
+        let use_tkn = p.bump()
+        let use_open = p.expect(LPAREN)?
+        let first = p.lexical_var()?
+        let uses = SepList.one(first)
+        while p.at(COMMA) {
+            uses.seps.push(p.bump())
+            if p.at(RPAREN) { break }
+            uses.items.push(p.lexical_var()?)
+        }
+        let use_close = p.expect(RPAREN)?
+        p.t.set_tok(n, .UseTkn, use_tkn)
+        p.t.set_tok(n, .UseOpenParenthesisTkn, use_open)
+        p.t.set_list(n, .Uses, move uses.items)
+        p.t.set_tok_list(n, .UseSeparatorTkns, move uses.seps)
+        p.t.set_tok(n, .UseCloseParenthesisTkn, use_close)
+    }
+    let ret = p.return_type()?
+    let open_curly = p.expect(LBRACE)?
+    let stmts: Vec<u32> = []
+    p.stmt_list(mut stmts, TERM_RBRACE, false, false)?
+    let close_curly = p.expect(RBRACE)?
+    p.t.set_pos(n, p.t.pos_tokens(function, close_curly))
+    p.t.set_tok(n, .FunctionTkn, function)
+    p.t.set_tok_opt(n, .AmpersandTkn, amp)
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_list(n, .Params, move params.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move params.seps)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    p.t.set_tok_opt(n, .ColonTkn, ret.colon)
+    p.t.set_child_opt(n, .ReturnType, ret.ty)
+    p.t.set_tok(n, .OpenCurlyBracketTkn, open_curly)
+    p.t.set_children(n, .Stmts, move stmts)
+    p.t.set_tok(n, .CloseCurlyBracketTkn, close_curly)
+    n
+}
+
+pub fn Parser.lexical_var(mut p: Parser) -> u32 fails { Unwind } {
+    if p.at(AMP) {
+        let amp = p.bump()
+        let var = p.expect(T_VARIABLE)?
+        let n = p.t.node(.ExprClosureUse, p.t.pos_tokens(amp, var))
+        p.t.set_tok(n, .AmpersandTkn, amp)
+        let v = p.variable_node(var)
+        p.t.set_child(n, .Var, v)
+        return n
+    }
+    let var = p.expect(T_VARIABLE)?
+    let n = p.t.node(.ExprClosureUse, p.t.pos_token(var))
+    let v = p.variable_node(var)
+    p.t.set_child(n, .Var, v)
+    n
+}
+
+pub fn Parser.arrow_function(mut p: Parser) -> u32 fails { Unwind } {
+    let fn_tkn = p.bump()
+    let amp = p.returns_ref()
+    let open = p.expect(LPAREN)?
+    let params = p.parameter_list()?
+    let close = p.expect(RPAREN)?
+    let ret = p.return_type()?
+    let arrow = p.expect(T_DOUBLE_ARROW)?
+    let expr = p.expr_bp(PREC_DOUBLE_ARROW)?
+    let n = p.t.node(.ExprArrowFunction, join(p.t.tpos(fn_tkn), p.t.pos(expr)))
+    p.t.set_tok(n, .FnTkn, fn_tkn)
+    p.t.set_tok_opt(n, .AmpersandTkn, amp)
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_list(n, .Params, move params.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move params.seps)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    p.t.set_tok_opt(n, .ColonTkn, ret.colon)
+    p.t.set_child_opt(n, .ReturnType, ret.ty)
+    p.t.set_tok(n, .DoubleArrowTkn, arrow)
+    p.t.set_child(n, .Expr, expr)
+    n
+}
+
+// ---- variables and dereferencing ----
+
+/// `variable`.
+pub fn Parser.variable(mut p: Parser) -> u32 fails { Unwind } {
+    let c = p.chain(false)?
+    if !c.k.is_variable() { fail p.err() }
+    c.node
+}
+
+/// `simple_variable`.
+pub fn Parser.simple_variable(mut p: Parser) -> u32 fails { Unwind } {
+    if p.at(T_VARIABLE) {
+        let tok = p.bump()
+        return p.variable_node(tok)
+    }
+    if !p.at(DOLLAR) { fail p.err() }
+    let dollar = p.bump()
+    if p.at(LBRACE) {
+        let open = p.bump()
+        let expr = p.expr()?
+        let close = p.expect(RBRACE)?
+        let n = p.t.node(.ExprVariable, p.t.pos_tokens(dollar, close))
+        p.t.set_tok(n, .DollarTkn, dollar)
+        p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+        p.t.set_child(n, .Name, expr)
+        p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+        return n
+    }
+    let inner = p.simple_variable()?
+    let n = p.t.node(.ExprVariable, join(p.t.tpos(dollar), p.t.pos(inner)))
+    p.t.set_tok(n, .DollarTkn, dollar)
+    p.t.set_child(n, .Name, inner)
+    n
+}
+
+/// An array literal `[...]` or `array(...)` or a list, from its pairs.
+priv fn Parser.array_node(mut p: Parser, kind: Kind, keyword: Option<u32>, open: u32, move list: SepList, close: u32) -> u32 {
+    let start = keyword ?? open
+    let n = p.t.node(kind, p.t.pos_tokens(start, close))
+    if keyword is .Some(k) {
+        if kind == .ExprList { p.t.set_tok(n, .ListTkn, k) } else { p.t.set_tok(n, .ArrayTkn, k) }
+    }
+    p.t.set_tok(n, .OpenBracketTkn, open)
+    p.t.set_list(n, .Items, move list.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move list.seps)
+    p.t.set_tok(n, .CloseBracketTkn, close)
+    n
+}
+
+/// An operand that can be dereferenced, with its dereferencing chain.
+pub fn Parser.chain(mut p: Parser, list_assignment: bool) -> Chain fails { Unwind } {
+    let node: u32 = 0
+    let k: Deref = .Other
+    match p.kind {
+        T_VARIABLE | DOLLAR => {
+            node = p.simple_variable()?
+            k = .Var
+        },
+        T_STRING | T_NAME_QUALIFIED | T_NAME_FULLY_QUALIFIED | T_NAME_RELATIVE => {
+            node = p.name()?
+            k = .Name
+        },
+        T_STATIC => {
+            let tok = p.bump()
+            node = p.ident(tok)
+            k = .Static
+        },
+        LPAREN => {
+            let open = p.bump()
+            let expr = p.expr()?
+            let close = p.expect(RPAREN)?
+            node = p.brackets(open, expr, close)
+            k = .Callable
+        },
+        T_ARRAY => {
+            let array = p.bump()
+            let open = p.expect(LPAREN)?
+            let list = p.array_pair_list(RPAREN)?
+            let close = p.expect(RPAREN)?
+            node = p.array_node(.ExprArray, .Some(array), open, move list, close)
+            k = .Callable
+        },
+        LBRACKET => {
+            let open = p.bump()
+            let list = p.array_pair_list(RBRACKET)?
+            let close = p.expect(RBRACKET)?
+            if list_assignment && p.at(EQ) {
+                let l = p.array_node(.ExprList, .None, open, move list, close)
+                let a = p.list_assignment(l)?
+                return Chain { node: a, k: .Other }
+            }
+            node = p.array_node(.ExprArray, .None, open, move list, close)
+            k = .Callable
+        },
+        T_CONSTANT_ENCAPSED_STRING => {
+            let tok = p.bump()
+            node = p.scalar(.ScalarString, .StringTkn, tok)
+            k = .Callable
+        },
+        DQUOTE => {
+            let open = p.bump()
+            let parts = p.encaps_list(DQUOTE)?
+            let close = p.bump()
+            node = p.t.node(.ScalarEncapsed, p.t.pos_tokens(open, close))
+            p.t.set_tok(node, .OpenQuoteTkn, open)
+            p.t.set_children(node, .Parts, move parts)
+            p.t.set_tok(node, .CloseQuoteTkn, close)
+            k = .Callable
+        },
+        T_LINE | T_FILE | T_DIR | T_TRAIT_C | T_METHOD_C | T_FUNC_C | T_NS_C | T_CLASS_C => {
+            let tok = p.bump()
+            node = p.scalar(.ScalarMagicConstant, .MagicConstTkn, tok)
+            k = .Const
+        },
+        T_NEW => {
+            let c = p.new_expr()?
+            node = c.node
+            k = c.k
+        },
+        _ => fail p.err(),
+    }
+    p.postfix(node, k)?
+}
+
+pub fn Parser.brackets(mut p: Parser, open: u32, expr: u32, close: u32) -> u32 {
+    let n = p.t.node(.ExprBrackets, p.t.pos_tokens(open, close))
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_child(n, .Expr, expr)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    n
+}
+
+pub fn Parser.const_fetch(mut p: Parser, name: u32) -> u32 {
+    let n = p.t.node(.ExprConstFetch, p.t.pos(name))
+    p.t.set_child(n, .Const, name)
+    n
+}
+
+/// Set the argument list fields of call `n`.
+pub fn Tree.set_args(mut t: Tree, n: u32, move args: ArgList) {
+    t.set_tok(n, .OpenParenthesisTkn, args.open)
+    t.set_list(n, .Args, move args.args)
+    t.set_tok_list(n, .SeparatorTkns, move args.seps)
+    t.set_tok(n, .CloseParenthesisTkn, args.close)
+}
+
+pub fn Parser.postfix(mut p: Parser, start: u32, start_k: Deref) -> Chain fails { Unwind } {
+    let node = start
+    let k = start_k
+    loop {
+        let kind = p.kind
+        if kind == LBRACKET && k != .Static && k != .Other {
+            if k == .Name { node = p.const_fetch(node) }
+            let open = p.bump()
+            let dim = p.optional_expr()?
+            let close = p.expect(RBRACKET)?
+            let n = p.t.node(.ExprArrayDimFetch, join(p.t.pos(node), p.t.tpos(close)))
+            p.t.set_child(n, .Var, node)
+            p.t.set_tok(n, .OpenBracketTkn, open)
+            p.t.set_child_opt(n, .Dim, dim)
+            p.t.set_tok(n, .CloseBracketTkn, close)
+            node = n
+            k = .Var
+        } else if (kind == T_OBJECT_OPERATOR || kind == T_NULLSAFE_OBJECT_OPERATOR)
+            && (k == .Var || k == .Prop || k == .Callable || k == .ClassConst) {
+            let nullsafe = kind == T_NULLSAFE_OBJECT_OPERATOR
+            let op = p.bump()
+            let member = p.property_name()?
+            if p.at(LPAREN) {
+                let args = p.argument_list()?
+                node = p.method_call(node, op, member, move args, nullsafe)
+                k = .Var
+            } else {
+                node = p.property_fetch(node, op, member, nullsafe)
+                k = .Prop
+            }
+        } else if kind == T_PAAMAYIM_NEKUDOTAYIM && k != .Const && k != .Other {
+            let op = p.bump()
+            let c = p.static_member(node, op)?
+            node = c.node
+            k = c.k
+        } else if kind == LPAREN && (k == .Name || k == .Var || k == .Callable) {
+            let args = p.argument_list()?
+            let n = p.t.node(.ExprFunctionCall, join(p.t.pos(node), args.pos))
+            p.t.set_child(n, .Function, node)
+            p.t.set_args(n, move args)
+            node = n
+            k = .Var
+        } else {
+            break
+        }
+    }
+    if k == .Name { return Chain { node: p.const_fetch(node), k: .Const } }
+    if k == .Static { fail p.err() }
+    Chain { node, k }
+}
+
+/// After `::`: static property, static call or class constant.
+pub fn Parser.static_member(mut p: Parser, class: u32, op: u32) -> Chain fails { Unwind } {
+    let member = Member { node: 0 }
+    let kind = p.kind
+    if kind == T_VARIABLE || kind == DOLLAR {
+        let var = p.simple_variable()?
+        if !p.at(LPAREN) {
+            let n = p.t.node(.ExprStaticPropertyFetch, join(p.t.pos(class), p.t.pos(var)))
+            p.t.set_child(n, .Class, class)
+            p.t.set_tok(n, .DoubleColonTkn, op)
+            p.t.set_child(n, .Prop, var)
+            return Chain { node: n, k: .Prop }
+        }
+        member.node = var
+    } else if kind == LBRACE {
+        let open = p.bump()
+        let expr = p.expr()?
+        let close = p.expect(RBRACE)?
+        if !p.at(LPAREN) {
+            let n = p.t.node(.ExprClassConstFetch, join(p.t.pos(class), p.t.tpos(close)))
+            p.t.set_child(n, .Class, class)
+            p.t.set_tok(n, .DoubleColonTkn, op)
+            p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+            p.t.set_child(n, .Const, expr)
+            p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+            return Chain { node: n, k: .ClassConst }
+        }
+        member = Member { node: expr, brackets: true, open, close }
+    } else if is_identifier(kind) {
+        let name = p.bump()
+        if !p.at(LPAREN) {
+            let n = p.t.node(.ExprClassConstFetch, join(p.t.pos(class), p.t.tpos(name)))
+            p.t.set_child(n, .Class, class)
+            p.t.set_tok(n, .DoubleColonTkn, op)
+            let id = p.ident(name)
+            p.t.set_child(n, .Const, id)
+            return Chain { node: n, k: .ClassConst }
+        }
+        member.node = p.ident(name)
+    } else {
+        fail p.err()
+    }
+    let args = p.argument_list()?
+    let n = p.t.node(.ExprStaticCall, join(p.t.pos(class), args.pos))
+    p.t.set_child(n, .Class, class)
+    p.t.set_tok(n, .DoubleColonTkn, op)
+    p.t.set_args(n, move args)
+    if member.brackets {
+        p.t.set_tok(n, .OpenCurlyBracketTkn, member.open)
+        p.t.set_tok(n, .CloseCurlyBracketTkn, member.close)
+    }
+    p.t.set_child(n, .Call, member.node)
+    Chain { node: n, k: .Var }
+}
+
+/// `property_name` after `->` or `?->`.
+pub fn Parser.property_name(mut p: Parser) -> Member fails { Unwind } {
+    if p.at(T_STRING) {
+        let tok = p.bump()
+        return Member { node: p.ident(tok) }
+    }
+    if p.at(LBRACE) {
+        let open = p.bump()
+        let child = p.expr()?
+        let close = p.expect(RBRACE)?
+        return Member { node: child, brackets: true, open, close }
+    }
+    if p.at(T_VARIABLE) || p.at(DOLLAR) { return Member { node: p.simple_variable()? } }
+    fail p.err()
+}
+
+pub fn Parser.property_fetch(mut p: Parser, var: u32, op: u32, member: Member, nullsafe: bool) -> u32 {
+    let kind: Kind = if nullsafe { .ExprNullsafePropertyFetch } else { .ExprPropertyFetch }
+    let n = p.t.node(kind, join(p.t.pos(var), p.t.member_pos(member)))
+    p.t.set_child(n, .Var, var)
+    p.t.set_tok(n, .ObjectOperatorTkn, op)
+    if member.brackets {
+        p.t.set_tok(n, .OpenCurlyBracketTkn, member.open)
+        p.t.set_tok(n, .CloseCurlyBracketTkn, member.close)
+    }
+    p.t.set_child(n, .Prop, member.node)
+    n
+}
+
+pub fn Parser.method_call(mut p: Parser, var: u32, op: u32, member: Member, move args: ArgList, nullsafe: bool) -> u32 {
+    let kind: Kind = if nullsafe { .ExprNullsafeMethodCall } else { .ExprMethodCall }
+    let n = p.t.node(kind, join(p.t.pos(var), args.pos))
+    p.t.set_child(n, .Var, var)
+    p.t.set_tok(n, .ObjectOperatorTkn, op)
+    if member.brackets {
+        p.t.set_tok(n, .OpenCurlyBracketTkn, member.open)
+        p.t.set_tok(n, .CloseCurlyBracketTkn, member.close)
+    }
+    p.t.set_child(n, .Method, member.node)
+    p.t.set_args(n, move args)
+    n
+}
+
+// ---- new ----
+
+pub fn Parser.new_expr(mut p: Parser) -> Chain fails { Unwind } {
+    let new_tkn = p.bump()
+    let kind = p.kind
+    if kind == T_CLASS || kind == T_ABSTRACT || kind == T_FINAL || kind == T_READONLY {
+        let class = p.anonymous_class()?
+        return Chain { node: p.new_anonymous(new_tkn, class), k: .Other }
+    }
+    if kind == T_ATTRIBUTE {
+        let attrs = p.attributes()?
+        let class = p.anonymous_class()?
+        p.t.set_children(class, .AttrGroups, move attrs)
+        return Chain { node: p.new_anonymous(new_tkn, class), k: .Other }
+    }
+    let class = p.class_name_reference()?
+    if p.at(LPAREN) {
+        let args = p.argument_list()?
+        let n = p.t.node(.ExprNew, join(p.t.tpos(new_tkn), args.pos))
+        p.t.set_tok(n, .NewTkn, new_tkn)
+        p.t.set_child(n, .Class, class)
+        p.t.set_args(n, move args)
+        return Chain { node: n, k: .Callable }
+    }
+    let n = p.t.node(.ExprNew, join(p.t.tpos(new_tkn), p.t.pos(class)))
+    p.t.set_tok(n, .NewTkn, new_tkn)
+    p.t.set_child(n, .Class, class)
+    Chain { node: n, k: .Other }
+}
+
+pub fn Parser.new_anonymous(mut p: Parser, new_tkn: u32, class: u32) -> u32 {
+    let n = p.t.node(.ExprNew, join(p.t.tpos(new_tkn), p.t.pos(class)))
+    p.t.set_tok(n, .NewTkn, new_tkn)
+    p.t.set_child(n, .Class, class)
+    n
+}
+
+/// `class_name_reference`: class name, `new_variable` or `(expr)`.
+pub fn Parser.class_name_reference(mut p: Parser) -> u32 fails { Unwind } {
+    let node: u32 = 0
+    let is_variable = false
+    let kind = p.kind
+    if kind == T_STATIC {
+        let tok = p.bump()
+        node = p.ident(tok)
+    } else if is_name(kind) {
+        node = p.name()?
+    } else if kind == T_VARIABLE || kind == DOLLAR {
+        node = p.simple_variable()?
+        is_variable = true
+    } else if kind == LPAREN {
+        let open = p.bump()
+        let expr = p.expr()?
+        let close = p.expect(RPAREN)?
+        return p.brackets(open, expr, close)
+    } else {
+        fail p.err()
+    }
+    loop {
+        let kind = p.kind
+        if kind == LBRACKET && is_variable {
+            let open = p.bump()
+            let dim = p.optional_expr()?
+            let close = p.expect(RBRACKET)?
+            let n = p.t.node(.ExprArrayDimFetch, join(p.t.pos(node), p.t.tpos(close)))
+            p.t.set_child(n, .Var, node)
+            p.t.set_tok(n, .OpenBracketTkn, open)
+            p.t.set_child_opt(n, .Dim, dim)
+            p.t.set_tok(n, .CloseBracketTkn, close)
+            node = n
+        } else if kind == T_OBJECT_OPERATOR && is_variable {
+            let op = p.bump()
+            let member = p.property_name()?
+            node = p.property_fetch(node, op, member, false)
+        } else if kind == T_PAAMAYIM_NEKUDOTAYIM {
+            let op = p.bump()
+            let var = p.simple_variable()?
+            let n = p.t.node(.ExprStaticPropertyFetch, join(p.t.pos(node), p.t.pos(var)))
+            p.t.set_child(n, .Class, node)
+            p.t.set_tok(n, .DoubleColonTkn, op)
+            p.t.set_child(n, .Prop, var)
+            node = n
+            is_variable = true
+        } else {
+            return node
+        }
+    }
+}
+
+// ---- arguments ----
+
+/// `argument_list`.
+pub fn Parser.argument_list(mut p: Parser) -> ArgList fails { Unwind } {
+    let open = p.expect(LPAREN)?
+    if p.at(RPAREN) {
+        let close = p.bump()
+        return ArgList { pos: p.t.pos_tokens(open, close), open, close }
+    }
+    let first = p.argument()?
+    let list = SepList.one(first)
+    while p.at(COMMA) {
+        list.seps.push(p.bump())
+        if p.at(RPAREN) { break }
+        list.items.push(p.argument()?)
+    }
+    let close = p.expect(RPAREN)?
+    ArgList { pos: p.t.pos_tokens(open, close), open, args: list.items, seps: list.seps, close }
+}
+
+pub fn Parser.argument(mut p: Parser) -> u32 fails { Unwind } {
+    let kind = p.kind
+    if kind == T_ELLIPSIS {
+        let ellipsis = p.bump()
+        if is_expr_start(p.kind) {
+            let expr = p.expr()?
+            let n = p.t.node(.Argument, join(p.t.tpos(ellipsis), p.t.pos(expr)))
+            p.t.set_tok(n, .VariadicTkn, ellipsis)
+            p.t.set_child(n, .Expr, expr)
+            return n
+        }
+        let n = p.t.node(.Argument, p.t.pos_token(ellipsis))
+        p.t.set_tok(n, .VariadicTkn, ellipsis)
+        return n
+    }
+    if kind == QUESTION {
+        let question = p.bump()
+        let n = p.t.node(.Argument, p.t.pos_token(question))
+        p.t.set_tok(n, .PlaceholderTkn, question)
+        return n
+    }
+    if kind == AMP {
+        let amp = p.bump()
+        let var = p.variable()?
+        let n = p.t.node(.Argument, join(p.t.tpos(amp), p.t.pos(var)))
+        p.t.set_tok(n, .AmpersandTkn, amp)
+        p.t.set_child(n, .Expr, var)
+        return n
+    }
+    if is_identifier(kind) && p.peek(0) == COLON {
+        let name = p.bump()
+        let colon = p.bump()
+        if p.at(QUESTION) {
+            let question = p.bump()
+            let n = p.t.node(.Argument, p.t.pos_tokens(name, question))
+            let id = p.ident(name)
+            p.t.set_child(n, .Name, id)
+            p.t.set_tok(n, .ColonTkn, colon)
+            p.t.set_tok(n, .PlaceholderTkn, question)
+            return n
+        }
+        let expr = p.expr()?
+        let n = p.t.node(.Argument, join(p.t.tpos(name), p.t.pos(expr)))
+        let id = p.ident(name)
+        p.t.set_child(n, .Name, id)
+        p.t.set_tok(n, .ColonTkn, colon)
+        p.t.set_child(n, .Expr, expr)
+        return n
+    }
+    let expr = p.expr()?
+    let n = p.t.node(.Argument, p.t.pos(expr))
+    p.t.set_child(n, .Expr, expr)
+    n
+}
+
+// ---- arrays and lists ----
+
+/// `array_pair_list` up to `close`.
+pub fn Parser.array_pair_list(mut p: Parser, close: i32) -> SepList fails { Unwind } {
+    let list = SepList {}
+    loop {
+        if p.kind == COMMA || p.kind == close {
+            list.items.push(p.t.node(.ExprArrayItem, .None))
+        } else {
+            list.items.push(p.array_pair()?)
+        }
+        if !p.at(COMMA) { break }
+        list.seps.push(p.bump())
+    }
+    if list.items.len() == 1 {
+        let item = list.items[0]
+        if p.t.kind(item) == .ExprArrayItem && !p.t.has(item, .Key) && !p.t.has(item, .Val) { list.items.clear() }
+    }
+    list
+}
+
+/// An `ExprArrayItem` of `val` alone.
+priv fn Parser.array_item(mut p: Parser, val: u32) -> u32 {
+    let n = p.t.node(.ExprArrayItem, p.t.pos(val))
+    p.t.set_child(n, .Val, val)
+    n
+}
+
+/// An `ExprArrayItem` `key => val`, from the start of the key to the end of `val`.
+priv fn Parser.keyed_item(mut p: Parser, key: u32, arrow: u32, amp: Option<u32>, val: u32) -> u32 {
+    let n = p.t.node(.ExprArrayItem, join(p.t.pos(key), p.t.pos(val)))
+    p.t.set_child(n, .Key, key)
+    p.t.set_tok(n, .DoubleArrowTkn, arrow)
+    p.t.set_tok_opt(n, .AmpersandTkn, amp)
+    p.t.set_child(n, .Val, val)
+    n
+}
+
+pub fn Parser.array_pair(mut p: Parser) -> u32 fails { Unwind } {
+    if p.at(AMP) {
+        let amp = p.bump()
+        let var = p.variable()?
+        let n = p.t.node(.ExprArrayItem, join(p.t.tpos(amp), p.t.pos(var)))
+        p.t.set_tok(n, .AmpersandTkn, amp)
+        p.t.set_child(n, .Val, var)
+        return n
+    }
+    if p.at(T_ELLIPSIS) {
+        let ellipsis = p.bump()
+        let expr = p.expr()?
+        let n = p.t.node(.ExprArrayItem, join(p.t.tpos(ellipsis), p.t.pos(expr)))
+        p.t.set_tok(n, .EllipsisTkn, ellipsis)
+        p.t.set_child(n, .Val, expr)
+        return n
+    }
+    let key: u32 = 0
+    if p.at(T_LIST) {
+        let list = p.list_construct()?
+        if !p.at(EQ) { return p.array_item(list) }
+        let assignment = p.list_assignment(list)?
+        key = p.infix(assignment, 0)?
+    } else {
+        key = p.expr()?
+    }
+    if !p.at(T_DOUBLE_ARROW) { return p.array_item(key) }
+    let arrow = p.bump()
+    if p.at(AMP) {
+        let amp = p.bump()
+        let var = p.variable()?
+        return p.keyed_item(key, arrow, .Some(amp), var)
+    }
+    if p.at(T_LIST) {
+        let list = p.list_construct()?
+        if p.at(EQ) {
+            let assignment = p.list_assignment(list)?
+            let val = p.infix(assignment, 0)?
+            return p.keyed_item(key, arrow, .None, val)
+        }
+        return p.keyed_item(key, arrow, .None, list)
+    }
+    let val = p.expr()?
+    p.keyed_item(key, arrow, .None, val)
+}
+
+/// `T_LIST '(' array_pair_list ')'`.
+pub fn Parser.list_construct(mut p: Parser) -> u32 fails { Unwind } {
+    let list = p.bump()
+    let open = p.expect(LPAREN)?
+    let pairs = p.array_pair_list(RPAREN)?
+    let close = p.expect(RPAREN)?
+    p.array_node(.ExprList, .Some(list), open, move pairs, close)
+}
+
+/// `list(...) = expr` or `[...] = expr`.
+pub fn Parser.list_assignment(mut p: Parser, list: u32) -> u32 fails { Unwind } {
+    let equal = p.expect(EQ)?
+    let expr = p.expr_bp(PREC_ASSIGN)?
+    p.assign(.ExprAssign, list, equal, expr)
+}
+
+/// `'[' array_pair_list ']'` of a foreach target: a list, or an array that a
+/// dereference turns into a variable.
+pub fn Parser.short_list_or_variable(mut p: Parser) -> ShortList fails { Unwind } {
+    let open = p.bump()
+    let list = p.array_pair_list(RBRACKET)?
+    let close = p.expect(RBRACKET)?
+    let kind = p.kind
+    if kind == LBRACKET || kind == T_OBJECT_OPERATOR || kind == T_NULLSAFE_OBJECT_OPERATOR
+        || kind == T_PAAMAYIM_NEKUDOTAYIM || kind == LPAREN {
+        let array = p.array_node(.ExprArray, .None, open, move list, close)
+        let c = p.postfix(array, .Callable)?
+        if !c.k.is_variable() { fail p.err() }
+        return ShortList { node: c.node, is_variable: true }
+    }
+    ShortList { node: p.array_node(.ExprList, .None, open, move list, close), is_variable: false }
+}
+
+// ---- strings ----
+
+pub fn Parser.heredoc(mut p: Parser) -> u32 fails { Unwind } {
+    let open = p.bump()
+    let parts: Option<Vec<u32>> = .None
+    if !p.at(T_END_HEREDOC) { parts = .Some(p.encaps_list(T_END_HEREDOC)?) }
+    let close = p.expect(T_END_HEREDOC)?
+    let n = p.t.node(.ScalarHeredoc, p.t.pos_tokens(open, close))
+    p.t.set_tok(n, .OpenHeredocTkn, open)
+    if parts is .Some(xs) { p.t.set_children(n, .Parts, xs.clone()) }
+    p.t.set_tok(n, .CloseHeredocTkn, close)
+    n
+}
+
+/// String parts up to `end`, which is left as the current token.
+pub fn Parser.encaps_list(mut p: Parser, end: i32) -> Vec<u32> fails { Unwind } {
+    let parts: Vec<u32> = []
+    while p.kind != end {
+        if p.at(T_ENCAPSED_AND_WHITESPACE) {
+            let tok = p.bump()
+            parts.push(p.scalar(.ScalarEncapsedStringPart, .EncapsedStrTkn, tok))
+        } else {
+            parts.push(p.encaps_var()?)
+        }
+    }
+    parts
+}
+
+pub fn Parser.encaps_var(mut p: Parser) -> u32 fails { Unwind } {
+    let kind = p.kind
+    if kind == T_VARIABLE {
+        let var = p.bump()
+        if p.at(LBRACKET) {
+            let open = p.bump()
+            let dim = p.encaps_var_offset()?
+            let close = p.expect(RBRACKET)?
+            let n = p.t.node(.ExprArrayDimFetch, p.t.pos_tokens(var, close))
+            let v = p.variable_node(var)
+            p.t.set_child(n, .Var, v)
+            p.t.set_tok(n, .OpenBracketTkn, open)
+            p.t.set_child(n, .Dim, dim)
+            p.t.set_tok(n, .CloseBracketTkn, close)
+            return n
+        }
+        if p.at(T_OBJECT_OPERATOR) || p.at(T_NULLSAFE_OBJECT_OPERATOR) {
+            let kind: Kind = if p.at(T_OBJECT_OPERATOR) { .ExprPropertyFetch } else { .ExprNullsafePropertyFetch }
+            let op = p.bump()
+            let prop = p.expect(T_STRING)?
+            let n = p.t.node(kind, p.t.pos_tokens(var, prop))
+            let v = p.variable_node(var)
+            p.t.set_child(n, .Var, v)
+            p.t.set_tok(n, .ObjectOperatorTkn, op)
+            let id = p.ident(prop)
+            p.t.set_child(n, .Prop, id)
+            return n
+        }
+        return p.variable_node(var)
+    }
+    if kind == T_DOLLAR_OPEN_CURLY_BRACES {
+        let open = p.bump()
+        if p.at(T_STRING_VARNAME) {
+            let name = p.bump()
+            if p.at(LBRACKET) {
+                let open_square = p.bump()
+                let dim = p.expr()?
+                let close_square = p.expect(RBRACKET)?
+                let close = p.expect(RBRACE)?
+                let n = p.t.node(.ScalarEncapsedStringVar, p.t.pos_tokens(open, open_square))
+                p.t.set_tok(n, .DollarOpenCurlyBracketTkn, open)
+                let id = p.ident(name)
+                p.t.set_child(n, .Name, id)
+                p.t.set_tok(n, .OpenSquareBracketTkn, open_square)
+                p.t.set_child(n, .Dim, dim)
+                p.t.set_tok(n, .CloseSquareBracketTkn, close_square)
+                p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+                return n
+            }
+            let close = p.expect(RBRACE)?
+            let n = p.t.node(.ScalarEncapsedStringVar, p.t.pos_tokens(open, close))
+            p.t.set_tok(n, .DollarOpenCurlyBracketTkn, open)
+            let id = p.ident(name)
+            p.t.set_child(n, .Name, id)
+            p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+            return n
+        }
+        let expr = p.expr()?
+        let close = p.expect(RBRACE)?
+        let n = p.t.node(.ScalarEncapsedStringVar, p.t.pos_tokens(open, close))
+        p.t.set_tok(n, .DollarOpenCurlyBracketTkn, open)
+        p.t.set_child(n, .Name, expr)
+        p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+        return n
+    }
+    if kind == T_CURLY_OPEN {
+        let open = p.bump()
+        let var = p.variable()?
+        let close = p.expect(RBRACE)?
+        let n = p.t.node(.ScalarEncapsedStringBrackets, p.t.pos_tokens(open, close))
+        p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+        p.t.set_child(n, .Var, var)
+        p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+        return n
+    }
+    fail p.err()
+}
+
+/// Whether the text of token `tok` is a Go `strconv.Atoi` number.
+priv fn Tree.tok_atoi(t: Tree, tok: u32) -> bool {
+    let x = t.tokens[tok.to_u64()]
+    atoi(t.src[x.value_start.to_u64()..x.value_end.to_u64()])
+}
+
+pub fn Parser.encaps_var_offset(mut p: Parser) -> u32 fails { Unwind } {
+    let kind = p.kind
+    if kind == T_STRING {
+        let tok = p.bump()
+        return p.scalar(.ScalarString, .StringTkn, tok)
+    }
+    if kind == T_NUM_STRING {
+        let tok = p.bump()
+        if p.t.tok_atoi(tok) { return p.scalar(.ScalarLnumber, .NumberTkn, tok) }
+        return p.scalar(.ScalarString, .StringTkn, tok)
+    }
+    if kind == MINUS {
+        let minus = p.bump()
+        let num = p.expect(T_NUM_STRING)?
+        if p.t.tok_atoi(num) {
+            let number = p.scalar(.ScalarLnumber, .NumberTkn, num)
+            return p.prefix_node(.ExprUnaryMinus, .MinusTkn, minus, number)
+        }
+        let n = p.t.node(.ScalarString, p.t.pos_tokens(minus, num))
+        p.t.set_tok(n, .MinusTkn, minus)
+        p.t.set_tok(n, .StringTkn, num)
+        // `-` and the number are adjacent in the source
+        let start = p.t.tok(minus).value_start
+        let end = p.t.tok(num).value_end
+        p.t.set(n, .Value, .Bytes(start, end))
+        return n
+    }
+    if kind == T_VARIABLE {
+        let tok = p.bump()
+        return p.variable_node(tok)
+    }
+    fail p.err()
+}

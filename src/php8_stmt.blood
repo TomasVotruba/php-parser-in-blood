@@ -1,0 +1,1004 @@
+// Statements: `top_statement`, `inner_statement` and `statement` of the grammar.
+// Port of php-parser-in-rust `src/php8/stmt.rs`.
+namespace php_parser
+
+/// `'(' expr ')'` of the control structures.
+@derive(Copy)
+pub struct Paren {
+    pub open: u32
+    pub expr: u32
+    pub close: u32
+}
+
+/// `':' inner_statement_list T_ENDxxx ';'` of the alternative syntax.
+pub struct AltBlock {
+    pub stmts: Vec<u32>
+    pub end: u32
+    pub semi: u32
+}
+
+/// `foreach_variable`; a by-reference variable comes back with its `&`.
+pub struct ForeachVar {
+    pub amp: Option<u32>
+    pub var: u32
+    pub is_variable: bool
+}
+
+/// `top_statement` or `inner_statement`.
+pub fn Parser.statement_in_list(mut p: Parser, top: bool) -> u32 fails { Unwind } {
+    let kind = p.kind
+    if kind == T_HALT_COMPILER {
+        let halt = p.bump()
+        let open = p.expect(LPAREN)?
+        let close = p.expect(RPAREN)?
+        let semi = p.expect(SEMI)?
+        let n = p.t.node(.StmtHaltCompiler, p.t.pos_tokens(halt, semi))
+        p.t.set_tok(n, .HaltCompilerTkn, halt)
+        p.t.set_tok(n, .OpenParenthesisTkn, open)
+        p.t.set_tok(n, .CloseParenthesisTkn, close)
+        p.t.set_tok(n, .SemiColonTkn, semi)
+        return n
+    }
+    if kind == T_ATTRIBUTE {
+        let attrs = p.attributes()?
+        let kind = p.kind
+        if kind == T_FUNCTION && p.is_function_declaration() {
+            return p.function_declaration(move attrs)?
+        }
+        if kind == T_FUNCTION || kind == T_FN || kind == T_STATIC {
+            let closure = p.inline_function_with(move attrs)?
+            let expr = p.infix(closure, 0)?
+            return p.expression_statement(expr)?
+        }
+        return p.attributed_declaration(move attrs)?
+    }
+    if kind == T_FUNCTION && p.is_function_declaration() {
+        return p.function_declaration([])?
+    }
+    match kind {
+        T_ABSTRACT | T_FINAL | T_READONLY | T_CLASS | T_TRAIT | T_INTERFACE | T_ENUM => p.attributed_declaration([])?,
+        T_USE if top => p.use_statement()?,
+        T_CONST if top => p.const_statement()?,
+        T_NAMESPACE if top => p.namespace_statement()?,
+        _ => p.statement()?,
+    }
+}
+
+/// `function_declaration_statement` follows: `function [&] name`.
+pub fn Parser.is_function_declaration(mut p: Parser) -> bool {
+    let next = p.peek(0)
+    if next == T_STRING { return true }
+    if next == AMP || next == T_AMPERSAND_NOT_FOLLOWED_BY_VAR_OR_VARARG { return p.peek(1) == T_STRING }
+    false
+}
+
+/// `attributed_statement` other than a function; `attrs` empty for none.
+pub fn Parser.attributed_declaration(mut p: Parser, move attrs: Vec<u32>) -> u32 fails { Unwind } {
+    match p.kind {
+        T_FUNCTION => p.function_declaration(move attrs)?,
+        T_ABSTRACT | T_FINAL | T_READONLY | T_CLASS => p.class_declaration(move attrs)?,
+        T_TRAIT => p.trait_declaration(move attrs)?,
+        T_INTERFACE => p.interface_declaration(move attrs)?,
+        T_ENUM => p.enum_declaration(move attrs)?,
+        _ => fail p.err(),
+    }
+}
+
+/// `kw [expr] ';'` of break, continue and return.
+priv fn Parser.keyword_expr_statement(mut p: Parser, kind: Kind, field: Field) -> u32 fails { Unwind } {
+    let tkn = p.bump()
+    let expr = p.optional_expr()?
+    let semi = p.expect(SEMI)?
+    let n = p.t.node(kind, p.t.pos_tokens(tkn, semi))
+    p.t.set_tok(n, field, tkn)
+    p.t.set_child_opt(n, .Expr, expr)
+    p.t.set_tok(n, .SemiColonTkn, semi)
+    n
+}
+
+/// The `statement` nonterminal.
+pub fn Parser.statement(mut p: Parser) -> u32 fails { Unwind } {
+    let kind = p.kind
+    let next: i32 = -1
+    if kind == T_STATIC || kind == T_STRING { next = p.peek(0) }
+    match kind {
+        LBRACE => {
+            let open = p.bump()
+            let stmts: Vec<u32> = []
+            p.stmt_list(mut stmts, TERM_RBRACE, false, false)?
+            let close = p.expect(RBRACE)?
+            let n = p.t.node(.StmtStmtList, p.t.pos_tokens(open, close))
+            p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+            p.t.set_children(n, .Stmts, move stmts)
+            p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+            n
+        },
+        T_IF => p.if_statement()?,
+        T_WHILE => p.while_statement()?,
+        T_DO => p.do_statement()?,
+        T_FOR => p.for_statement()?,
+        T_FOREACH => p.foreach_statement()?,
+        T_SWITCH => p.switch_statement()?,
+        T_DECLARE => p.declare_statement()?,
+        T_TRY => p.try_statement()?,
+        T_BREAK => p.keyword_expr_statement(.StmtBreak, .BreakTkn)?,
+        T_CONTINUE => p.keyword_expr_statement(.StmtContinue, .ContinueTkn)?,
+        T_RETURN => p.keyword_expr_statement(.StmtReturn, .ReturnTkn)?,
+        T_GLOBAL => {
+            let tkn = p.bump()
+            let first = p.simple_variable()?
+            let vars: Vec<u32> = [first]
+            let seps: Vec<u32> = []
+            while p.at(COMMA) {
+                seps.push(p.bump())
+                vars.push(p.simple_variable()?)
+            }
+            let semi = p.expect(SEMI)?
+            let n = p.t.node(.StmtGlobal, p.t.pos_tokens(tkn, semi))
+            p.t.set_tok(n, .GlobalTkn, tkn)
+            p.t.set_children(n, .Vars, move vars)
+            p.t.set_tok_list(n, .SeparatorTkns, move seps)
+            p.t.set_tok(n, .SemiColonTkn, semi)
+            n
+        },
+        T_STATIC if next == T_VARIABLE => {
+            let tkn = p.bump()
+            let first = p.static_var()?
+            let vars: Vec<u32> = [first]
+            let seps: Vec<u32> = []
+            while p.at(COMMA) {
+                seps.push(p.bump())
+                vars.push(p.static_var()?)
+            }
+            let semi = p.expect(SEMI)?
+            let n = p.t.node(.StmtStatic, p.t.pos_tokens(tkn, semi))
+            p.t.set_tok(n, .StaticTkn, tkn)
+            p.t.set_children(n, .Vars, move vars)
+            p.t.set_tok_list(n, .SeparatorTkns, move seps)
+            p.t.set_tok(n, .SemiColonTkn, semi)
+            n
+        },
+        T_ECHO => {
+            let tkn = p.bump()
+            let first = p.expr()?
+            let exprs: Vec<u32> = [first]
+            let seps: Vec<u32> = []
+            while p.at(COMMA) {
+                seps.push(p.bump())
+                exprs.push(p.expr()?)
+            }
+            let semi = p.expect(SEMI)?
+            let n = p.t.node(.StmtEcho, p.t.pos_tokens(tkn, semi))
+            p.t.set_tok(n, .EchoTkn, tkn)
+            p.t.set_children(n, .Exprs, move exprs)
+            p.t.set_tok_list(n, .SeparatorTkns, move seps)
+            p.t.set_tok(n, .SemiColonTkn, semi)
+            n
+        },
+        T_INLINE_HTML => {
+            let tkn = p.bump()
+            let n = p.t.node(.StmtInlineHtml, p.t.pos_token(tkn))
+            p.t.set_value(n, .Value, tkn)
+            p.t.set_tok(n, .InlineHtmlTkn, tkn)
+            n
+        },
+        T_VOID_CAST => {
+            let cast = p.bump()
+            let expr = p.expr()?
+            let semi = p.expect(SEMI)?
+            let void = p.t.node(.ExprCastVoid, p.t.pos_token_node(cast, .Some(expr)))
+            p.t.set_tok(void, .CastTkn, cast)
+            p.t.set_child(void, .Expr, expr)
+            let n = p.t.node(.StmtExpression, p.t.pos_tokens(cast, semi))
+            p.t.set_child(n, .Expr, void)
+            p.t.set_tok(n, .SemiColonTkn, semi)
+            n
+        },
+        T_UNSET => {
+            let tkn = p.bump()
+            let open = p.expect(LPAREN)?
+            let first = p.variable()?
+            let vars: Vec<u32> = [first]
+            let seps: Vec<u32> = []
+            while p.at(COMMA) {
+                seps.push(p.bump())
+                if p.at(RPAREN) { break }
+                vars.push(p.variable()?)
+            }
+            let close = p.expect(RPAREN)?
+            let semi = p.expect(SEMI)?
+            let n = p.t.node(.StmtUnset, p.t.pos_tokens(tkn, semi))
+            p.t.set_tok(n, .UnsetTkn, tkn)
+            p.t.set_tok(n, .OpenParenthesisTkn, open)
+            p.t.set_children(n, .Vars, move vars)
+            p.t.set_tok_list(n, .SeparatorTkns, move seps)
+            p.t.set_tok(n, .CloseParenthesisTkn, close)
+            p.t.set_tok(n, .SemiColonTkn, semi)
+            n
+        },
+        SEMI => {
+            let semi = p.bump()
+            let n = p.t.node(.StmtNop, p.t.pos_token(semi))
+            p.t.set_tok(n, .SemiColonTkn, semi)
+            n
+        },
+        T_THROW => {
+            let tkn = p.bump()
+            let expr = p.expr_bp(PREC_THROW)?
+            let semi = p.expect(SEMI)?
+            let n = p.t.node(.StmtThrow, p.t.pos_tokens(tkn, semi))
+            p.t.set_tok(n, .ThrowTkn, tkn)
+            p.t.set_child(n, .Expr, expr)
+            p.t.set_tok(n, .SemiColonTkn, semi)
+            n
+        },
+        T_GOTO => {
+            let tkn = p.bump()
+            let label = p.expect(T_STRING)?
+            let semi = p.expect(SEMI)?
+            let n = p.t.node(.StmtGoto, p.t.pos_tokens(tkn, semi))
+            p.t.set_tok(n, .GotoTkn, tkn)
+            let id = p.ident(label)
+            p.t.set_child(n, .Label, id)
+            p.t.set_tok(n, .SemiColonTkn, semi)
+            n
+        },
+        T_STRING if next == COLON => {
+            let name = p.bump()
+            let colon = p.bump()
+            let n = p.t.node(.StmtLabel, p.t.pos_tokens(name, colon))
+            let id = p.ident(name)
+            p.t.set_child(n, .Name, id)
+            p.t.set_tok(n, .ColonTkn, colon)
+            n
+        },
+        _ => {
+            let expr = p.expr()?
+            p.expression_statement(expr)?
+        },
+    }
+}
+
+pub fn Parser.expression_statement(mut p: Parser, expr: u32) -> u32 fails { Unwind } {
+    let semi = p.expect(SEMI)?
+    let n = p.t.node(.StmtExpression, p.t.pos_node_token(.Some(expr), semi))
+    p.t.set_child(n, .Expr, expr)
+    p.t.set_tok(n, .SemiColonTkn, semi)
+    n
+}
+
+pub fn Parser.static_var(mut p: Parser) -> u32 fails { Unwind } {
+    let var = p.expect(T_VARIABLE)?
+    let var_pos = p.t.pos_token(var)
+    let var_node = p.variable_node(var)
+    if p.at(EQ) {
+        let equal = p.bump()
+        let expr = p.expr()?
+        let n = p.t.node(.StmtStaticVar, start_end(var_pos, p.t.pos(expr)))
+        p.t.set_child(n, .Var, var_node)
+        p.t.set_tok(n, .EqualTkn, equal)
+        p.t.set_child(n, .Expr, expr)
+        return n
+    }
+    let n = p.t.node(.StmtStaticVar, var_pos)
+    p.t.set_child(n, .Var, var_node)
+    n
+}
+
+/// `ExprVariable` of a T_VARIABLE token.
+pub fn Parser.variable_node(mut p: Parser, var: u32) -> u32 {
+    let n = p.t.node(.ExprVariable, p.t.pos_token(var))
+    let id = p.ident(var)
+    p.t.set_child(n, .Name, id)
+    n
+}
+
+pub fn Parser.optional_expr(mut p: Parser) -> Option<u32> fails { Unwind } {
+    if is_expr_start(p.kind) { .Some(p.expr()?) } else { .None }
+}
+
+pub fn Parser.paren_expr(mut p: Parser) -> Paren fails { Unwind } {
+    let open = p.expect(LPAREN)?
+    let expr = p.expr()?
+    let close = p.expect(RPAREN)?
+    Paren { open, expr, close }
+}
+
+pub fn Parser.stmt_list_node(mut p: Parser, move stmts: Vec<u32>) -> u32 {
+    let n = p.t.node(.StmtStmtList, p.t.pos_vec(stmts))
+    p.t.set_children(n, .Stmts, move stmts)
+    n
+}
+
+/// `':' inner_statement_list T_ENDxxx ';'` of the alternative syntax. The list stays
+/// on the goyacc stack until the `;`, so an error there resumes the list.
+pub fn Parser.alt_block(mut p: Parser, terms: u16, end: i32) -> AltBlock fails { Unwind } {
+    let stmts: Vec<u32> = []
+    let recovering = false
+    loop {
+        p.stmt_list(mut stmts, terms, false, recovering)?
+        let end_tkn = p.expect(end)?
+        if p.at(SEMI) {
+            let semi = p.bump()
+            return AltBlock { stmts, end: end_tkn, semi }
+        }
+        p.syntax_error = true
+        if p.aborted { fail Unwind {} }
+        recovering = true
+    }
+}
+
+pub fn Parser.if_statement(mut p: Parser) -> u32 fails { Unwind } {
+    let if_tkn = p.bump()
+    let c = p.paren_expr()?
+    if p.at(COLON) { return p.alt_if_statement(if_tkn, c)? }
+    let stmt = p.statement()?
+    let n = p.t.node(.StmtIf, p.t.pos_token_node(if_tkn, .Some(stmt)))
+    p.t.set_tok(n, .IfTkn, if_tkn)
+    p.t.set_tok(n, .OpenParenthesisTkn, c.open)
+    p.t.set_child(n, .Cond, c.expr)
+    p.t.set_tok(n, .CloseParenthesisTkn, c.close)
+    p.t.set_child(n, .Stmt, stmt)
+    let else_ifs: Vec<u32> = []
+    while p.at(T_ELSEIF) {
+        let elseif = p.bump()
+        let c = p.paren_expr()?
+        let stmt = p.statement()?
+        p.t.set_pos(n, start_end(p.t.pos(n), p.t.pos(stmt)))
+        let e = p.t.node(.StmtElseIf, p.t.pos_token_node(elseif, .Some(stmt)))
+        p.t.set_tok(e, .ElseIfTkn, elseif)
+        p.t.set_tok(e, .OpenParenthesisTkn, c.open)
+        p.t.set_child(e, .Cond, c.expr)
+        p.t.set_tok(e, .CloseParenthesisTkn, c.close)
+        p.t.set_child(e, .Stmt, stmt)
+        else_ifs.push(e)
+    }
+    p.t.set_list(n, .ElseIf, move else_ifs)
+    if p.at(T_ELSE) {
+        let else_tkn = p.bump()
+        let stmt = p.statement()?
+        p.t.set_pos(n, start_end(p.t.pos(n), p.t.pos(stmt)))
+        let e = p.t.node(.StmtElse, p.t.pos_token_node(else_tkn, .Some(stmt)))
+        p.t.set_tok(e, .ElseTkn, else_tkn)
+        p.t.set_child(e, .Stmt, stmt)
+        p.t.set_child(n, .Else, e)
+    }
+    n
+}
+
+pub fn Parser.alt_if_statement(mut p: Parser, if_tkn: u32, c: Paren) -> u32 fails { Unwind } {
+    let colon = p.bump()
+    let stmts: Vec<u32> = []
+    p.stmt_list(mut stmts, TERM_ALT_IF, false, false)?
+    let n = p.t.node(.StmtIf, p.t.pos_token_vec(if_tkn, stmts))
+    p.t.set_tok(n, .IfTkn, if_tkn)
+    p.t.set_tok(n, .OpenParenthesisTkn, c.open)
+    p.t.set_child(n, .Cond, c.expr)
+    p.t.set_tok(n, .CloseParenthesisTkn, c.close)
+    p.t.set_tok(n, .ColonTkn, colon)
+    let body = p.stmt_list_node(move stmts)
+    p.t.set_child(n, .Stmt, body)
+    let else_ifs: Vec<u32> = []
+    while p.at(T_ELSEIF) {
+        let elseif = p.bump()
+        let c = p.paren_expr()?
+        let colon = p.expect(COLON)?
+        let stmts: Vec<u32> = []
+        p.stmt_list(mut stmts, TERM_ALT_IF, false, false)?
+        let e = p.t.node(.StmtElseIf, p.t.pos_token_vec(elseif, stmts))
+        p.t.set_tok(e, .ElseIfTkn, elseif)
+        p.t.set_tok(e, .OpenParenthesisTkn, c.open)
+        p.t.set_child(e, .Cond, c.expr)
+        p.t.set_tok(e, .CloseParenthesisTkn, c.close)
+        p.t.set_tok(e, .ColonTkn, colon)
+        let body = p.stmt_list_node(move stmts)
+        p.t.set_child(e, .Stmt, body)
+        else_ifs.push(e)
+    }
+    p.t.set_list(n, .ElseIf, move else_ifs)
+    let endif: u32 = 0
+    let semi: u32 = 0
+    if p.at(T_ELSE) {
+        let else_tkn = p.bump()
+        let colon = p.expect(COLON)?
+        let b = p.alt_block(TERM_ENDIF, T_ENDIF)?
+        endif = b.end
+        semi = b.semi
+        let e = p.t.node(.StmtElse, p.t.pos_token_vec(else_tkn, b.stmts))
+        p.t.set_tok(e, .ElseTkn, else_tkn)
+        p.t.set_tok(e, .ColonTkn, colon)
+        let body = p.stmt_list_node(move b.stmts)
+        p.t.set_child(e, .Stmt, body)
+        p.t.set_child(n, .Else, e)
+    } else {
+        endif = p.expect(T_ENDIF)?
+        semi = p.expect(SEMI)?
+    }
+    p.t.set_pos(n, start_end(p.t.pos(n), .Some(p.t.tok_pos(semi))))
+    p.t.set_tok(n, .EndIfTkn, endif)
+    p.t.set_tok(n, .SemiColonTkn, semi)
+    n
+}
+
+/// The body of while, for, foreach and declare: a statement or an alternative block
+/// ending in `end`. Sets the body fields of `n` and returns the body position.
+priv fn Parser.loop_body(mut p: Parser, n: u32, terms: u16, end: i32, end_field: Field) -> Option<Pos> fails { Unwind } {
+    if p.at(COLON) {
+        let colon = p.bump()
+        let b = p.alt_block(terms, end)?
+        p.t.set_tok(n, .ColonTkn, colon)
+        let body = p.stmt_list_node(move b.stmts)
+        p.t.set_child(n, .Stmt, body)
+        p.t.set_tok(n, end_field, b.end)
+        p.t.set_tok(n, .SemiColonTkn, b.semi)
+        return p.t.pos_tokens(colon, b.semi)
+    }
+    let stmt = p.statement()?
+    p.t.set_child(n, .Stmt, stmt)
+    p.t.pos_of(stmt)
+}
+
+pub fn Parser.while_statement(mut p: Parser) -> u32 fails { Unwind } {
+    let while_tkn = p.bump()
+    let c = p.paren_expr()?
+    let n = p.t.node(.StmtWhile, .None)
+    let body = p.loop_body(n, TERM_ENDWHILE, T_ENDWHILE, .EndWhileTkn)?
+    p.t.set_pos(n, p.t.end_at(while_tkn, body))
+    p.t.set_tok(n, .WhileTkn, while_tkn)
+    p.t.set_tok(n, .OpenParenthesisTkn, c.open)
+    p.t.set_child(n, .Cond, c.expr)
+    p.t.set_tok(n, .CloseParenthesisTkn, c.close)
+    n
+}
+
+pub fn Parser.do_statement(mut p: Parser) -> u32 fails { Unwind } {
+    let do_tkn = p.bump()
+    let stmt = p.statement()?
+    let while_tkn = p.expect(T_WHILE)?
+    let c = p.paren_expr()?
+    let semi = p.expect(SEMI)?
+    let n = p.t.node(.StmtDo, p.t.pos_tokens(do_tkn, semi))
+    p.t.set_tok(n, .DoTkn, do_tkn)
+    p.t.set_child(n, .Stmt, stmt)
+    p.t.set_tok(n, .WhileTkn, while_tkn)
+    p.t.set_tok(n, .OpenParenthesisTkn, c.open)
+    p.t.set_child(n, .Cond, c.expr)
+    p.t.set_tok(n, .CloseParenthesisTkn, c.close)
+    p.t.set_tok(n, .SemiColonTkn, semi)
+    n
+}
+
+/// `for_exprs`.
+pub fn Parser.for_exprs(mut p: Parser) -> SepList fails { Unwind } {
+    let list = SepList {}
+    if !is_expr_start(p.kind) && !p.at(T_VOID_CAST) { return list }
+    loop {
+        let item: u32 = 0
+        if p.at(T_VOID_CAST) {
+            let cast = p.bump()
+            let expr = p.expr()?
+            item = p.t.node(.ExprCastVoid, p.t.pos_token_node(cast, .Some(expr)))
+            p.t.set_tok(item, .CastTkn, cast)
+            p.t.set_child(item, .Expr, expr)
+        } else {
+            item = p.expr()?
+        }
+        list.items.push(item)
+        if !p.at(COMMA) { return list }
+        list.seps.push(p.bump())
+    }
+}
+
+pub fn Parser.for_statement(mut p: Parser) -> u32 fails { Unwind } {
+    let for_tkn = p.bump()
+    let open = p.expect(LPAREN)?
+    let init = p.for_exprs()?
+    let init_semi = p.expect(SEMI)?
+    let cond = p.for_exprs()?
+    let cond_semi = p.expect(SEMI)?
+    let loop_exprs = p.for_exprs()?
+    let close = p.expect(RPAREN)?
+    let n = p.t.node(.StmtFor, .None)
+    let body = p.loop_body(n, TERM_ENDFOR, T_ENDFOR, .EndForTkn)?
+    p.t.set_pos(n, p.t.end_at(for_tkn, body))
+    p.t.set_tok(n, .ForTkn, for_tkn)
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_list(n, .Init, move init.items)
+    p.t.set_tok_list(n, .InitSeparatorTkns, move init.seps)
+    p.t.set_tok(n, .InitSemiColonTkn, init_semi)
+    p.t.set_list(n, .Cond, move cond.items)
+    p.t.set_tok_list(n, .CondSeparatorTkns, move cond.seps)
+    p.t.set_tok(n, .CondSemiColonTkn, cond_semi)
+    p.t.set_list(n, .Loop, move loop_exprs.items)
+    p.t.set_tok_list(n, .LoopSeparatorTkns, move loop_exprs.seps)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    n
+}
+
+/// `foreach_variable`.
+pub fn Parser.foreach_variable(mut p: Parser) -> ForeachVar fails { Unwind } {
+    match p.kind {
+        AMP => {
+            let amp = p.bump()
+            let var = p.variable()?
+            ForeachVar { amp: .Some(amp), var, is_variable: false }
+        },
+        T_LIST => {
+            let list = p.list_construct()?
+            ForeachVar { amp: .None, var: list, is_variable: false }
+        },
+        LBRACKET => {
+            let r = p.short_list_or_variable()?
+            ForeachVar { amp: .None, var: r.node, is_variable: r.is_variable }
+        },
+        _ => {
+            let var = p.variable()?
+            ForeachVar { amp: .None, var, is_variable: true }
+        },
+    }
+}
+
+pub fn Parser.foreach_statement(mut p: Parser) -> u32 fails { Unwind } {
+    let foreach_tkn = p.bump()
+    let open = p.expect(LPAREN)?
+    let expr = p.expr()?
+    let as_tkn = p.expect(T_AS)?
+    let first = p.foreach_variable()?
+    let amp = first.amp
+    let var = first.var
+    let key: Option<u32> = .None
+    let double_arrow: Option<u32> = .None
+    if p.at(T_DOUBLE_ARROW) {
+        if amp.is_some() || !first.is_variable { fail p.err() }
+        double_arrow = .Some(p.bump())
+        key = .Some(var)
+        let value = p.foreach_variable()?
+        amp = value.amp
+        var = value.var
+    }
+    let close = p.expect(RPAREN)?
+    let n = p.t.node(.StmtForeach, .None)
+    let body = p.loop_body(n, TERM_ENDFOREACH, T_ENDFOREACH, .EndForeachTkn)?
+    p.t.set_pos(n, p.t.end_at(foreach_tkn, body))
+    p.t.set_tok(n, .ForeachTkn, foreach_tkn)
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_child(n, .Expr, expr)
+    p.t.set_tok(n, .AsTkn, as_tkn)
+    p.t.set_child_opt(n, .Key, key)
+    p.t.set_tok_opt(n, .DoubleArrowTkn, double_arrow)
+    p.t.set_tok_opt(n, .AmpersandTkn, amp)
+    p.t.set_child(n, .Var, var)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    n
+}
+
+pub fn Parser.switch_statement(mut p: Parser) -> u32 fails { Unwind } {
+    let switch_tkn = p.bump()
+    let c = p.paren_expr()?
+    let n = p.t.node(.StmtSwitch, .None)
+    let body: Option<Pos> = .None
+    if p.at(LBRACE) {
+        let open_curly = p.bump()
+        let case_separator = p.eat(SEMI)
+        let cases = p.case_list()?
+        let close_curly = p.expect(RBRACE)?
+        body = p.t.pos_tokens(open_curly, close_curly)
+        p.t.set_tok(n, .OpenCurlyBracketTkn, open_curly)
+        p.t.set_tok_opt(n, .CaseSeparatorTkn, case_separator)
+        p.t.set_list(n, .Cases, move cases)
+        p.t.set_tok(n, .CloseCurlyBracketTkn, close_curly)
+    } else if p.at(COLON) {
+        let colon = p.bump()
+        let case_separator = p.eat(SEMI)
+        let cases = p.case_list()?
+        let end = p.expect(T_ENDSWITCH)?
+        let semi = p.expect(SEMI)?
+        body = p.t.pos_tokens(colon, semi)
+        p.t.set_tok(n, .ColonTkn, colon)
+        p.t.set_tok_opt(n, .CaseSeparatorTkn, case_separator)
+        p.t.set_list(n, .Cases, move cases)
+        p.t.set_tok(n, .EndSwitchTkn, end)
+        p.t.set_tok(n, .SemiColonTkn, semi)
+    } else {
+        fail p.err()
+    }
+    p.t.set_pos(n, p.t.end_at(switch_tkn, body))
+    p.t.set_tok(n, .SwitchTkn, switch_tkn)
+    p.t.set_tok(n, .OpenParenthesisTkn, c.open)
+    p.t.set_child(n, .Cond, c.expr)
+    p.t.set_tok(n, .CloseParenthesisTkn, c.close)
+    n
+}
+
+pub fn Parser.case_list(mut p: Parser) -> Vec<u32> fails { Unwind } {
+    let cases: Vec<u32> = []
+    loop {
+        if p.at(T_CASE) {
+            let case_tkn = p.bump()
+            let cond = p.expr()?
+            let separator = p.case_separator()?
+            let stmts: Vec<u32> = []
+            p.stmt_list(mut stmts, TERM_CASE, false, false)?
+            let n = p.t.node(.StmtCase, p.t.pos_token_vec(case_tkn, stmts))
+            p.t.set_tok(n, .CaseTkn, case_tkn)
+            p.t.set_child(n, .Cond, cond)
+            p.t.set_tok(n, .CaseSeparatorTkn, separator)
+            p.t.set_children(n, .Stmts, move stmts)
+            cases.push(n)
+        } else if p.at(T_DEFAULT) {
+            let default_tkn = p.bump()
+            let separator = p.case_separator()?
+            let stmts: Vec<u32> = []
+            p.stmt_list(mut stmts, TERM_CASE, false, false)?
+            let n = p.t.node(.StmtDefault, p.t.pos_token_vec(default_tkn, stmts))
+            p.t.set_tok(n, .DefaultTkn, default_tkn)
+            p.t.set_tok(n, .CaseSeparatorTkn, separator)
+            p.t.set_children(n, .Stmts, move stmts)
+            cases.push(n)
+        } else {
+            return cases
+        }
+    }
+}
+
+pub fn Parser.case_separator(mut p: Parser) -> u32 fails { Unwind } {
+    if p.at(COLON) || p.at(SEMI) { return p.bump() }
+    fail p.err()
+}
+
+/// `const_list` of `declare` and `const`: `T_STRING '=' expr`.
+pub fn Parser.const_list(mut p: Parser) -> SepList fails { Unwind } {
+    let first = p.const_decl()?
+    let list = SepList.one(first)
+    while p.at(COMMA) {
+        list.seps.push(p.bump())
+        list.items.push(p.const_decl()?)
+    }
+    list
+}
+
+pub fn Parser.const_decl(mut p: Parser) -> u32 fails { Unwind } {
+    let name = p.expect(T_STRING)?
+    let equal = p.expect(EQ)?
+    let expr = p.expr()?
+    let n = p.t.node(.StmtConstant, p.t.pos_token_node(name, .Some(expr)))
+    let id = p.ident(name)
+    p.t.set_child(n, .Name, id)
+    p.t.set_tok(n, .EqualTkn, equal)
+    p.t.set_child(n, .Expr, expr)
+    n
+}
+
+pub fn Parser.declare_statement(mut p: Parser) -> u32 fails { Unwind } {
+    let declare_tkn = p.bump()
+    let open = p.expect(LPAREN)?
+    let consts = p.const_list()?
+    let close = p.expect(RPAREN)?
+    let n = p.t.node(.StmtDeclare, .None)
+    let body = p.loop_body(n, TERM_ENDDECLARE, T_ENDDECLARE, .EndDeclareTkn)?
+    p.t.set_pos(n, p.t.end_at(declare_tkn, body))
+    p.t.set_tok(n, .DeclareTkn, declare_tkn)
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_list(n, .Consts, move consts.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move consts.seps)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    n
+}
+
+/// `T_TRY '{' inner_statement_list '}' catch_list finally_statement`. The body
+/// list stays on the goyacc stack until the statement ends, so an error in a
+/// catch or finally header resumes the body.
+pub fn Parser.try_statement(mut p: Parser) -> u32 fails { Unwind } {
+    let try_tkn = p.bump()
+    let open = p.expect(LBRACE)?
+    let stmts: Vec<u32> = []
+    let recovering = false
+    let close: u32 = 0
+    let catches: Vec<u32> = []
+    let finally: Option<u32> = .None
+    loop {
+        p.stmt_list(mut stmts, TERM_RBRACE, false, recovering)?
+        close = p.expect(RBRACE)?
+        catches.clear()
+        let ok = try {
+            finally = p.catches_and_finally(mut catches)?
+            true
+        } catch { Unwind { .. } => false }
+        if ok { break }
+        if p.aborted { fail Unwind {} }
+        recovering = true
+    }
+    let position = if finally is .Some(f) { p.t.pos_token_node(try_tkn, .Some(f)) } else { p.t.pos_token_vec(try_tkn, catches) }
+    let n = p.t.node(.StmtTry, position)
+    p.t.set_tok(n, .TryTkn, try_tkn)
+    p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+    p.t.set_children(n, .Stmts, move stmts)
+    p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+    p.t.set_children(n, .Catches, move catches)
+    p.t.set_child_opt(n, .Finally, finally)
+    n
+}
+
+/// `catch_list finally_statement`: the catches go to `catches`, the finally is returned.
+pub fn Parser.catches_and_finally(mut p: Parser, mut catches: Vec<u32>) -> Option<u32> fails { Unwind } {
+    while p.at(T_CATCH) {
+        let catch_tkn = p.bump()
+        let open = p.expect(LPAREN)?
+        let first = p.name()?
+        let types: Vec<u32> = [first]
+        let seps: Vec<u32> = []
+        while p.at(PIPE) {
+            seps.push(p.bump())
+            types.push(p.name()?)
+        }
+        let var: Option<u32> = .None
+        if p.at(T_VARIABLE) {
+            let tok = p.bump()
+            var = .Some(p.variable_node(tok))
+        }
+        let close = p.expect(RPAREN)?
+        let open_curly = p.expect(LBRACE)?
+        let stmts: Vec<u32> = []
+        p.stmt_list(mut stmts, TERM_RBRACE, false, false)?
+        let close_curly = p.expect(RBRACE)?
+        let n = p.t.node(.StmtCatch, p.t.pos_tokens(catch_tkn, close_curly))
+        p.t.set_tok(n, .CatchTkn, catch_tkn)
+        p.t.set_tok(n, .OpenParenthesisTkn, open)
+        p.t.set_children(n, .Types, move types)
+        p.t.set_tok_list(n, .SeparatorTkns, move seps)
+        p.t.set_child_opt(n, .Var, var)
+        p.t.set_tok(n, .CloseParenthesisTkn, close)
+        p.t.set_tok(n, .OpenCurlyBracketTkn, open_curly)
+        p.t.set_children(n, .Stmts, move stmts)
+        p.t.set_tok(n, .CloseCurlyBracketTkn, close_curly)
+        catches.push(n)
+    }
+    if !p.at(T_FINALLY) { return .None }
+    let finally_tkn = p.bump()
+    let open = p.expect(LBRACE)?
+    let stmts: Vec<u32> = []
+    p.stmt_list(mut stmts, TERM_RBRACE, false, false)?
+    let close = p.expect(RBRACE)?
+    let n = p.t.node(.StmtFinally, p.t.pos_tokens(finally_tkn, close))
+    p.t.set_tok(n, .FinallyTkn, finally_tkn)
+    p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+    p.t.set_children(n, .Stmts, move stmts)
+    p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+    .Some(n)
+}
+
+// ---- top statements ----
+
+pub fn Parser.const_statement(mut p: Parser) -> u32 fails { Unwind } {
+    let const_tkn = p.bump()
+    let list = p.const_list()?
+    let semi = p.expect(SEMI)?
+    let n = p.t.node(.StmtConstList, p.t.pos_tokens(const_tkn, semi))
+    p.t.set_tok(n, .ConstTkn, const_tkn)
+    p.t.set_list(n, .Consts, move list.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move list.seps)
+    p.t.set_tok(n, .SemiColonTkn, semi)
+    n
+}
+
+pub fn Parser.namespace_statement(mut p: Parser) -> u32 fails { Unwind } {
+    let ns_tkn = p.bump()
+    if p.at(LBRACE) {
+        let open = p.bump()
+        let stmts: Vec<u32> = []
+        p.stmt_list(mut stmts, TERM_RBRACE, true, false)?
+        let close = p.expect(RBRACE)?
+        let n = p.t.node(.StmtNamespace, p.t.pos_tokens(ns_tkn, close))
+        p.t.set_tok(n, .NsTkn, ns_tkn)
+        p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+        p.t.set_children(n, .Stmts, move stmts)
+        p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+        return n
+    }
+    let parts: Vec<u32> = []
+    let seps: Vec<u32> = []
+    if p.at(T_NAME_QUALIFIED) {
+        let tok = p.bump()
+        let q = p.name_qualified(tok)
+        parts = p.t.children(q, .Parts) ?? []
+        seps = p.t.children(q, .SeparatorTkns) ?? []
+    } else if is_identifier(p.kind) {
+        let tok = p.bump()
+        parts.push(p.name_part(tok))
+    } else {
+        fail p.err()
+    }
+    let name = p.t.node(.Name, p.t.pos_vec(parts))
+    p.t.set_list(name, .Parts, move parts)
+    p.t.set_tok_list(name, .SeparatorTkns, move seps)
+    if p.at(SEMI) {
+        let semi = p.bump()
+        let n = p.t.node(.StmtNamespace, p.t.pos_tokens(ns_tkn, semi))
+        p.t.set_tok(n, .NsTkn, ns_tkn)
+        p.t.set_child(n, .Name, name)
+        p.t.set_tok(n, .SemiColonTkn, semi)
+        return n
+    }
+    if p.at(LBRACE) {
+        let open = p.bump()
+        let stmts: Vec<u32> = []
+        p.stmt_list(mut stmts, TERM_RBRACE, true, false)?
+        let close = p.expect(RBRACE)?
+        let n = p.t.node(.StmtNamespace, p.t.pos_tokens(ns_tkn, close))
+        p.t.set_tok(n, .NsTkn, ns_tkn)
+        p.t.set_child(n, .Name, name)
+        p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+        p.t.set_children(n, .Stmts, move stmts)
+        p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+        return n
+    }
+    fail p.err()
+}
+
+/// `use_type`: `function` or `const` as an Identifier.
+pub fn Parser.use_type(mut p: Parser) -> Option<u32> {
+    if p.at(T_FUNCTION) || p.at(T_CONST) {
+        let tok = p.bump()
+        return .Some(p.ident(tok))
+    }
+    .None
+}
+
+/// `namespace_name`: T_STRING or T_NAME_QUALIFIED.
+pub fn Parser.namespace_name(mut p: Parser) -> u32 fails { Unwind } {
+    if p.at(T_STRING) {
+        let tok = p.bump()
+        return p.name_from_string(tok)
+    }
+    if p.at(T_NAME_QUALIFIED) {
+        let tok = p.bump()
+        return p.name_qualified(tok)
+    }
+    fail p.err()
+}
+
+/// `unprefixed_use_declaration`: `namespace_name [T_AS T_STRING]`.
+pub fn Parser.unprefixed_use(mut p: Parser) -> u32 fails { Unwind } {
+    let name = p.namespace_name()?
+    p.use_alias(name)?
+}
+
+pub fn Parser.use_alias(mut p: Parser, name: u32) -> u32 fails { Unwind } {
+    if p.at(T_AS) {
+        let as_tkn = p.bump()
+        let alias = p.expect(T_STRING)?
+        let n = p.t.node(.StmtUse, p.t.pos_node_token(.Some(name), alias))
+        p.t.set_child(n, .Uses, name)
+        p.t.set_tok(n, .AsTkn, as_tkn)
+        let id = p.ident(alias)
+        p.t.set_child(n, .Alias, id)
+        return n
+    }
+    let n = p.t.node(.StmtUse, p.t.pos_of(name))
+    p.t.set_child(n, .Uses, name)
+    n
+}
+
+/// A `Name` with the parts of fully qualified name `fq`, starting after its `\`.
+priv fn Parser.unqualify(mut p: Parser, fq: u32) -> u32 {
+    let position = p.t.pos(fq)
+    if position is .Some(x) {
+        let y = x
+        y.start_pos += 1
+        position = .Some(y)
+    }
+    let n = p.t.node(.Name, position)
+    if p.t.children(fq, .Parts) is .Some(parts) { p.t.set_children(n, .Parts, parts.clone()) }
+    if p.t.children(fq, .SeparatorTkns) is .Some(seps) { p.t.set_toks(n, .SeparatorTkns, seps.clone()) }
+    n
+}
+
+/// `use_declaration`, its `legacy_namespace_name` already parsed unless it
+/// starts with a separate `\`.
+pub fn Parser.use_declaration(mut p: Parser, first: Option<u32>) -> u32 fails { Unwind } {
+    let name: u32 = 0
+    if first is .Some(x) {
+        name = x
+    } else {
+        if p.at(T_NS_SEPARATOR) {
+            let separator = p.bump()
+            let decl = p.unprefixed_use()?
+            p.t.set_pos(decl, p.t.end_at(separator, p.t.pos(decl)))
+            p.t.set_tok(decl, .NsSeparatorTkn, separator)
+            return decl
+        }
+        name = p.legacy_namespace_name()?
+    }
+    let decl = p.use_alias(name)?
+    if p.t.kind(name) == .NameFullyQualified {
+        p.t.set_tok_opt(decl, .NsSeparatorTkn, p.t.tok_of(name, .NsSeparatorTkn))
+        let plain = p.unqualify(name)
+        p.t.set_child(decl, .Uses, plain)
+    }
+    decl
+}
+
+/// `legacy_namespace_name`: `namespace_name` or T_NAME_FULLY_QUALIFIED.
+pub fn Parser.legacy_namespace_name(mut p: Parser) -> u32 fails { Unwind } {
+    if p.at(T_NAME_FULLY_QUALIFIED) {
+        let tok = p.bump()
+        return p.name_fully_qualified(tok)
+    }
+    p.namespace_name()?
+}
+
+pub fn Parser.use_statement(mut p: Parser) -> u32 fails { Unwind } {
+    let use_tkn = p.bump()
+    let use_type = p.use_type()
+    let first: Option<u32> = .None
+    if !p.at(T_NS_SEPARATOR) {
+        let prefix = p.legacy_namespace_name()?
+        if p.at(T_NS_SEPARATOR) { return p.group_use(use_tkn, use_type, prefix)? }
+        first = .Some(prefix)
+    }
+    let decl = p.use_declaration(first)?
+    let list = SepList.one(decl)
+    while p.at(COMMA) {
+        list.seps.push(p.bump())
+        list.items.push(p.use_declaration(.None)?)
+    }
+    let semi = p.expect(SEMI)?
+    let n = p.t.node(.StmtUseList, p.t.pos_tokens(use_tkn, semi))
+    p.t.set_tok(n, .UseTkn, use_tkn)
+    p.t.set_child_opt(n, .Type, use_type)
+    p.t.set_list(n, .Uses, move list.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move list.seps)
+    p.t.set_tok(n, .SemiColonTkn, semi)
+    n
+}
+
+/// `group_use_declaration` (with a `use_type`) or `mixed_group_use_declaration`.
+pub fn Parser.group_use(mut p: Parser, use_tkn: u32, use_type: Option<u32>, prefix: u32) -> u32 fails { Unwind } {
+    let ns_separator = p.bump()
+    let open = p.expect(LBRACE)?
+    let mixed = use_type.is_none()
+    let first = p.group_use_item(mixed)?
+    let list = SepList.one(first)
+    let close: Option<u32> = .None
+    while p.at(COMMA) {
+        list.seps.push(p.bump())
+        if p.at(RBRACE) {
+            close = .Some(p.bump())
+            break
+        }
+        list.items.push(p.group_use_item(mixed)?)
+    }
+    let close_tkn: u32 = 0
+    if close is .Some(c) { close_tkn = c } else { close_tkn = p.expect(RBRACE)? }
+    let semi = p.expect(SEMI)?
+    let n = p.t.node(.StmtGroupUseList, p.t.pos_tokens(use_tkn, semi))
+    p.t.set_tok(n, .UseTkn, use_tkn)
+    p.t.set_child_opt(n, .Type, use_type)
+    p.t.set_tok(n, .NsSeparatorTkn, ns_separator)
+    p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+    p.t.set_list(n, .Uses, move list.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move list.seps)
+    p.t.set_tok(n, .CloseCurlyBracketTkn, close_tkn)
+    p.t.set_tok(n, .SemiColonTkn, semi)
+    if p.t.kind(prefix) == .NameFullyQualified {
+        p.t.set_tok_opt(n, .LeadingNsSeparatorTkn, p.t.tok_of(prefix, .NsSeparatorTkn))
+        let plain = p.unqualify(prefix)
+        p.t.set_child(n, .Prefix, plain)
+    } else {
+        p.t.set_child(n, .Prefix, prefix)
+    }
+    n
+}
+
+/// `inline_use_declaration` (mixed) or `unprefixed_use_declaration`.
+pub fn Parser.group_use_item(mut p: Parser, mixed: bool) -> u32 fails { Unwind } {
+    if mixed {
+        if p.use_type() is .Some(use_type) {
+            let decl = p.unprefixed_use()?
+            p.t.set_pos(decl, join(p.t.pos(use_type), p.t.pos(decl)))
+            p.t.set_child(decl, .Type, use_type)
+            return decl
+        }
+    }
+    p.unprefixed_use()?
+}

@@ -1,0 +1,165 @@
+// Splitting of the T_NAME_* tokens into name parts, ports of the Go
+// `parseNameToken`, `parseNameRelativeToken` and `parseNameFullyQualifiedToken`.
+// Port of php-parser-in-rust `src/php8/names.rs`.
+namespace php_parser
+
+/// Builds the parts and separators of the value of `name` from `offset`, the first
+/// part taking the free-floating tokens of `name` when `free_floating`.
+priv fn split(mut t: Tree, name: u32, offset_at_start: u64, free_floating: bool, mut parts: Vec<u32>, mut separators: Vec<u32>) {
+    let tok = t.tok(name)
+    let vs = tok.value_start.to_u64()
+    let len = (tok.value_end - tok.value_start).to_u64()
+    let name_pos = t.tok_pos(name)
+    let base = name_pos.start_pos
+    let ff = free_floating
+    let offset = offset_at_start
+    loop {
+        let end = offset
+        while end < len && t.src[vs + end] != '\\' { end += 1 }
+        let at = Pos {
+            start_line: name_pos.start_line,
+            end_line: name_pos.end_line,
+            start_pos: base + offset.to_i32(),
+            end_pos: base + end.to_i32(),
+        }
+        let part_tok = Token {
+            id: T_STRING,
+            has_value: true,
+            value_start: (vs + offset).to_u32(),
+            value_end: (vs + end).to_u32(),
+            has_pos: true,
+            pos: at,
+        }
+        if ff {
+            part_tok.has_ff = tok.has_ff
+            part_tok.ff_start = tok.ff_start
+            part_tok.ff_end = tok.ff_end
+            ff = false
+        }
+        let string_tkn = t.add_token(part_tok)
+        let part = t.node(.NamePart, .Some(at))
+        t.set_tok(part, .StringTkn, string_tkn)
+        t.set(part, .Value, .Bytes((vs + offset).to_u32(), (vs + end).to_u32()))
+        parts.push(part)
+        if end == len { return }
+        let sep = t.add_token(Token {
+            id: T_NS_SEPARATOR,
+            has_value: true,
+            value_start: (vs + end).to_u32(),
+            value_end: (vs + end + 1).to_u32(),
+            has_pos: true,
+            pos: Pos {
+                start_line: name_pos.start_line,
+                end_line: name_pos.end_line,
+                start_pos: base + end.to_i32(),
+                end_pos: base + end.to_i32() + 1,
+            },
+        })
+        separators.push(sep)
+        offset = end + 1
+    }
+}
+
+/// A token for `name[from..to]` positioned on the name's lines.
+priv fn name_piece(mut t: Tree, name: u32, id: i32, from: u32, to: u32, free_floating: bool) -> u32 {
+    let tok = t.tok(name)
+    let name_pos = t.tok_pos(name)
+    let piece = Token {
+        id,
+        has_value: true,
+        value_start: tok.value_start + from,
+        value_end: tok.value_start + to,
+        has_pos: true,
+        pos: Pos {
+            start_line: name_pos.start_line,
+            end_line: name_pos.end_line,
+            start_pos: name_pos.start_pos + from.to_i32(),
+            end_pos: name_pos.start_pos + to.to_i32(),
+        },
+    }
+    if free_floating {
+        piece.has_ff = tok.has_ff
+        piece.ff_start = tok.ff_start
+        piece.ff_end = tok.ff_end
+    }
+    t.add_token(piece)
+}
+
+/// `Name` of a single T_STRING.
+pub fn Parser.name_from_string(mut p: Parser, tok: u32) -> u32 {
+    let n = p.t.node(.Name, p.t.pos_token(tok))
+    let part = p.name_part(tok)
+    p.t.set_children(n, .Parts, [part])
+    n
+}
+
+pub fn Parser.name_part(mut p: Parser, tok: u32) -> u32 {
+    let n = p.t.node(.NamePart, p.t.pos_token(tok))
+    p.t.set_value(n, .Value, tok)
+    p.t.set_tok(n, .StringTkn, tok)
+    n
+}
+
+/// Go `parseNameToken` of a T_NAME_QUALIFIED.
+pub fn Parser.name_qualified(mut p: Parser, tok: u32) -> u32 {
+    let parts: Vec<u32> = []
+    let separators: Vec<u32> = []
+    split(mut p.t, tok, 0, true, mut parts, mut separators)
+    let n = p.t.node(.Name, p.t.pos_token(tok))
+    p.t.set_children(n, .Parts, move parts)
+    p.t.set_tok_list(n, .SeparatorTkns, move separators)
+    n
+}
+
+pub fn Parser.name_fully_qualified(mut p: Parser, tok: u32) -> u32 {
+    let ns_separator = name_piece(mut p.t, tok, T_NS_SEPARATOR, 0, 1, true)
+    let parts: Vec<u32> = []
+    let separators: Vec<u32> = []
+    split(mut p.t, tok, 1, false, mut parts, mut separators)
+    let n = p.t.node(.NameFullyQualified, p.t.pos_token(tok))
+    p.t.set_tok(n, .NsSeparatorTkn, ns_separator)
+    p.t.set_children(n, .Parts, move parts)
+    p.t.set_tok_list(n, .SeparatorTkns, move separators)
+    n
+}
+
+pub fn Parser.name_relative(mut p: Parser, tok: u32) -> u32 {
+    let ns = name_piece(mut p.t, tok, T_NAMESPACE, 0, 9, true)
+    let ns_separator = name_piece(mut p.t, tok, T_NS_SEPARATOR, 9, 10, false)
+    let parts: Vec<u32> = []
+    let separators: Vec<u32> = []
+    split(mut p.t, tok, 10, false, mut parts, mut separators)
+    let n = p.t.node(.NameRelative, p.t.pos_token(tok))
+    p.t.set_tok(n, .NsTkn, ns)
+    p.t.set_tok(n, .NsSeparatorTkn, ns_separator)
+    p.t.set_children(n, .Parts, move parts)
+    p.t.set_tok_list(n, .SeparatorTkns, move separators)
+    n
+}
+
+/// `name`: the current T_STRING or T_NAME_* token.
+pub fn Parser.name(mut p: Parser) -> u32 fails { Unwind } {
+    match p.kind {
+        T_STRING => {
+            let tok = p.bump()
+            p.name_from_string(tok)
+        },
+        T_NAME_QUALIFIED => {
+            let tok = p.bump()
+            p.name_qualified(tok)
+        },
+        T_NAME_FULLY_QUALIFIED => {
+            let tok = p.bump()
+            p.name_fully_qualified(tok)
+        },
+        T_NAME_RELATIVE => {
+            let tok = p.bump()
+            p.name_relative(tok)
+        },
+        _ => fail p.err(),
+    }
+}
+
+pub fn is_name(kind: i32) -> bool {
+    kind == T_STRING || kind == T_NAME_QUALIFIED || kind == T_NAME_FULLY_QUALIFIED || kind == T_NAME_RELATIVE
+}

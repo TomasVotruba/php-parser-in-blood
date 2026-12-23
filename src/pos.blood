@@ -89,3 +89,55 @@ pub fn Tree.pos_optional_list_tokens(t: Tree, list: Option<Vec<u32>>, a: u32, b:
     if list.is_none() { return t.pos_tokens(a, b) }
     join(t.first_pos(list), .Some(t.tok_pos(b)))
 }
+
+// ---- the same over plain Vecs, an empty Vec standing for Go's nil ----
+
+/// `token.Position` of a token: `.None` when it has none, unlike `tok_pos`.
+pub fn Tree.tpos(t: Tree, tok: u32) -> Option<Pos> {
+    let x = t.tokens[tok.to_u64()]
+    if x.has_pos { .Some(x.pos) } else { .None }
+}
+
+pub fn Tree.vec_first(t: Tree, xs: Vec<u32>) -> Option<Pos> {
+    if xs.len() > 0 { t.pos(xs[0]) } else { .None }
+}
+
+pub fn Tree.vec_last(t: Tree, xs: Vec<u32>) -> Option<Pos> {
+    if xs.len() > 0 { t.pos(xs[xs.len() - 1]) } else { .None }
+}
+
+pub fn Tree.pos_vec(t: Tree, xs: Vec<u32>) -> Option<Pos> { join(t.vec_first(xs), t.vec_last(xs)) }
+
+pub fn Tree.pos_token_vec(t: Tree, a: u32, xs: Vec<u32>) -> Option<Pos> {
+    join(.Some(t.tok_pos(a)), t.vec_last(xs))
+}
+
+pub fn Tree.pos_vec_token(t: Tree, xs: Vec<u32>, b: u32) -> Option<Pos> {
+    join(t.vec_first(xs), .Some(t.tok_pos(b)))
+}
+
+pub fn Tree.pos_vec_node(t: Tree, xs: Vec<u32>, b: u32) -> Option<Pos> {
+    join(t.vec_first(xs), t.pos(b))
+}
+
+pub fn Tree.pos_node_vec(t: Tree, a: u32, xs: Vec<u32>) -> Option<Pos> {
+    join(t.pos(a), t.vec_last(xs))
+}
+
+/// Starts at the first list node, or at `a` when the list is empty (nil).
+pub fn Tree.pos_optional_vec_tokens(t: Tree, xs: Vec<u32>, a: u32, b: u32) -> Option<Pos> {
+    if xs.is_empty() { return t.pos_tokens(a, b) }
+    join(t.vec_first(xs), .Some(t.tok_pos(b)))
+}
+
+/// Position of node `n`, `-1`s when it has none, for `pos::node(Some(n))`.
+pub fn Tree.pos_of(t: Tree, n: u32) -> Option<Pos> {
+    let p = t.pos(n)
+    join(p, p)
+}
+
+/// From the start of token `a` (zero when it has none) to the end of `end`, `-1` for none.
+pub fn Tree.end_at(t: Tree, a: u32, end: Option<Pos>) -> Option<Pos> { join(.Some(t.tok_pos(a)), end) }
+
+/// From the start of `start` (zero when none) to the end of `end`, `-1` for none.
+pub fn start_end(start: Option<Pos>, end: Option<Pos>) -> Option<Pos> { join(.Some(start ?? Pos {}), end) }

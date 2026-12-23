@@ -1,0 +1,11 @@
+// Stub until the lexer branch lands: lexes nothing, every call returns EOF.
+namespace php_parser
+
+pub struct Lexer {
+    pub errors: Vec<ParseError> = []
+    priv version: Version
+}
+
+pub fn Lexer.new(t: Tree, version: Version) -> Lexer { Lexer { version } }
+
+pub fn Lexer.lex(mut l: Lexer, mut t: Tree) -> u32 { t.add_token(Token { id: 0 }) }
