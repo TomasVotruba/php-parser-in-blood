@@ -10,9 +10,9 @@ Parsing the full Laravel framework (`src/` + Composer `vendor/`, 17944 files) on
 
 | Parser | Avg | Peak mem |
 |:-------|----:|---------:|
-| php-parser-in-blood | 593 ms | 260 MB |
-| [php-parser-in-rust](https://github.com/rectorphp/php-parser-in-rust) | 421 ms | 91 MB |
-| [php-parser-in-go](https://github.com/rectorphp/php-parser-in-go) | 2584 ms | 4461 MB |
+| php-parser-in-blood | 259 ms | 121 MB |
+| [php-parser-in-rust](https://github.com/rectorphp/php-parser-in-rust) | 252 ms | 92 MB |
+| [php-parser-in-go](https://github.com/rectorphp/php-parser-in-go) | 1512 ms | 4461 MB |
 
 - All three benchmarks read the files while timing.
 - The Blood binary is built with thin LTO and PGO trained on `tests/fixtures/php8` (`tools/build-release.sh`). The Rust one is a plain `cargo build --release`.
