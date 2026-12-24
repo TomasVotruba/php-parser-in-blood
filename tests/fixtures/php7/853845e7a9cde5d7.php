@@ -1,0 +1,1 @@
+<? class foo{ public const FOO = 1, BAR = 2; }

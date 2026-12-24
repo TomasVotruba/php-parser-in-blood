@@ -48,10 +48,11 @@ What keeps it fast:
 - the PHP 8 lexer (`src/lexer.blood`), a port of the Rust port of the Go ragel lexer, Go quirks included
 - the hand-written PHP 8 parser: statements, expressions, classes, names (`src/php8_*.blood`)
 - the goyacc table recognizer that re-parses files with syntax errors, so error messages and recovered trees match Go too (`src/php8_recognizer.blood`, tables in `src/gen/php8_tables.blood`)
+- the PHP 7 grammar (7.0 to 7.4): the lexer's legacy mode, the hand-written parser (`src/php7_parser.blood`, `php7_expr.blood`, `php7_class.blood`), and on syntax errors the goyacc driver with the Go grammar actions, which recovers exactly like Go (`src/php7_lalr.blood`, tables in `src/gen/php7_tables.blood`)
 - the dumper (`src/dumper.blood`)
 - the PHP 5 parser (`src/php5_*.blood`) with its goyacc recognizer (tables in `src/gen/php5_tables.blood`), on the legacy mode of the lexer (`Lexer.legacy`)
 
-Not ported yet: the PHP 7 grammar, and the visitors of the Rust crate (traverser, printer, formatter, namespace and class resolvers, doc comments, `typescope`).
+Not ported yet: the visitors of the Rust crate (traverser, printer, formatter, namespace and class resolvers, doc comments, `typescope`).
 
 ## Build
 
@@ -75,15 +76,17 @@ tools/build-release.sh php_parser [train-dir]
 
 The dumper prints trees byte-identical to the Go dumper, so the parsers can be diffed:
 
-- `tests/fixtures/php8` and `tests/fixtures/php5` - every PHP 8 and PHP 5 source the Go test suite parses, with the Go dump and errors; `tests/fixtures.sh php8|php5` compares them.
-- `tools/diff-corpus.sh <version> <dir>` - dumps a whole corpus with the Go oracle (`tools/go-oracle`) and the Blood parser and diffs them. CI runs it on Laravel at PHP 8.4, 8.0 and 5.6.
+- `tests/fixtures/php8`, `tests/fixtures/php7` and `tests/fixtures/php5` - every PHP 8, 7 and 5 source the Go test suite parses, with the Go dump and errors; `tests/fixtures.sh php8|php7|php5` compares them.
+- `tools/diff-corpus.sh <version> <dir>` - dumps a whole corpus with the Go oracle (`tools/go-oracle`) and the Blood parser and diffs them. CI runs it on Laravel at PHP 8.4, 8.0, 7.4 and 5.6.
 
 ```bash
 blood test                 # unit tests
 tests/fixtures.sh php8     # 904 of 904 fixtures match
+tests/fixtures.sh php7     # 368 of 368 fixtures match
+tests/fixtures.sh php5     # 304 of 304 fixtures match
 ```
 
-`src/gen/` is generated from php-parser-in-rust by `tools/generate.py` and `tools/gen_php8_tables.py`.
+`src/gen/` is generated from php-parser-in-rust by `tools/generate.py`, `tools/gen_php8_tables.py`, `tools/gen_php7_tables.py` and `tools/gen_php5_tables.py`.
 
 ## Credits
 

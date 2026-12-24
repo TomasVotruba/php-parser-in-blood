@@ -1,0 +1,53 @@
+// php7 parser tests; `parse_unmatched_closing_brace` is a port of php-parser-in-rust tests/parser.rs.
+namespace php_parser
+
+priv fn p7_dump(r: ParseResult) -> str {
+    if r.root is .Some(n) { return dump(r.tree, n).to_str() ?? "" }
+    "<nil>"
+}
+
+test "parse_unmatched_closing_brace" {
+    for grammar in ["8.4", "7.4"] {
+        for source in ["<?php }", "<?php } }", "<?php { } }"] {
+            let version = Version.parse(grammar) ?? Version.new(0, 0)
+            let r = parse(std.bytes.of_str(source), version)
+            assert r.errors.len() > 0
+        }
+    }
+}
+
+test "hand-written and table-driven php7 parsers build the same tree" {
+    let sources = [
+        r#"<?php namespace A\B; use C\{D, E as F}; function &f(?int $a = 1, ...$b): array { return [$a, 'k' => &$b]; }"#,
+        r#"<?php abstract class A extends B implements C, D { use T { a as protected b; T::c insteadof U; } const X = 1, Y = 2; var $p; public static ?array $q = null; abstract function m(); }"#,
+        r#"<?php $x = static fn($a) => $a ** 2 ?: $b ?? $c; list($a, list(, $b)) = [1, [2, 3]]; [$c, $d] = $e; foreach ($a as $k => &$v): endforeach;"#,
+        r#"<?php if ($a): elseif ($b): else: endif; switch ($x) { case 1; default: } try {} catch (A | B $e) {} finally {} echo "$a[0] {$b->c} ${d}", `ls $x`;"#,
+        r#"<?php $a->b{1}->c(...$d)::$e[2]; new class(1) extends A {}; exit(1); declare(ticks=1); goto l; l: yield $a => $b;"#,
+    ]
+    for source in sources {
+        let v = Version.new(7, 4)
+        let p = P7Parser.new(std.bytes.of_str(source), v)
+        let root = try { p.start()? } catch { P7Fail { .. } => NO_SLOT }
+        assert root != NO_SLOT
+        p.t.p7_finish()
+        let lalr = php7_lalr_parse(std.bytes.of_str(source), v)
+        assert lalr.errors.len() == 0
+        let hand = dump(p.t, root).to_str() ?? ""
+        assert hand == p7_dump(lalr)
+    }
+}
+
+test "php7 syntax errors recover like Go" {
+    let r = parse(std.bytes.of_str(r#"<?php $a = ; echo 1;"#), Version.new(7, 4))
+    assert r.errors.len() == 1
+    assert r.errors[0].msg == "syntax error: unexpected ';'"
+    assert r.root.is_some()
+}
+
+test "php7 versions use the php7 grammar" {
+    // `match` is a name before PHP 8
+    let r = parse(std.bytes.of_str(r#"<?php match($a);"#), Version.new(7, 0))
+    assert r.errors.len() == 0
+    let r8 = parse(std.bytes.of_str(r#"<?php match($a);"#), Version.new(8, 0))
+    assert r8.errors.len() > 0
+}

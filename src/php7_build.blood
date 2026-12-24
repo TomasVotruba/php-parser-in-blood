@@ -1,0 +1,509 @@
+// Position helpers, the intermediate values of Go `node.go` and node constructors
+// shared by both php7 parsers. Port of php-parser-in-rust `src/php7/build.rs`.
+// A list is a handle into `Tree.lists`, `P7_NIL` for Go's nil list; a slot holding
+// one has `b == P7_NIL` until `p7_finish` moves the lists to `Tree.items`.
+namespace php_parser
+
+pub const P7_NIL: u32 = 4_294_967_295
+
+/// Go `ParserSeparatedList`.
+@derive(Copy)
+pub struct P7Sep {
+    pub items: u32 = P7_NIL
+    pub seps: u32 = P7_NIL
+}
+
+/// Go `ArgumentList`.
+@derive(Copy)
+pub struct P7Args {
+    pub pos: Option<Pos> = .None
+    pub open: Option<u32> = .None
+    pub args: u32 = P7_NIL
+    pub seps: u32 = P7_NIL
+    pub close: Option<u32> = .None
+}
+
+/// Go `ParserBrackets`.
+@derive(Copy)
+pub struct P7Brackets {
+    pub pos: Option<Pos>
+    pub open: u32
+    pub child: Option<u32>
+    pub close: u32
+}
+
+/// Go `TraitAdaptationList`.
+@derive(Copy)
+pub struct P7Adapt {
+    pub pos: Option<Pos>
+    pub open: u32
+    pub list: u32
+    pub close: u32
+}
+
+/// Go `ReturnType`.
+@derive(Copy)
+pub struct P7Ret {
+    pub colon: Option<u32> = .None
+    pub ty: Option<u32> = .None
+}
+
+/// Go `TraitMethodRef`.
+@derive(Copy)
+pub struct P7Ref {
+    pub pos: Option<Pos>
+    pub trait_: Option<u32> = .None
+    pub dc: Option<u32> = .None
+    pub method: Option<u32> = .None
+}
+
+/// A `member_name` or `property_name`: a node, or `{expr}` when `brackets`.
+@derive(Copy)
+pub struct P7Member {
+    pub node: Option<u32> = .None
+    pub brackets: bool = false
+    pub pos: Option<Pos> = .None
+    pub open: u32 = 0
+    pub close: u32 = 0
+}
+
+pub fn P7Member.of(n: Option<u32>) -> P7Member { P7Member { node: n } }
+
+pub fn P7Member.of_brackets(b: P7Brackets) -> P7Member {
+    P7Member { node: b.child, brackets: true, pos: b.pos, open: b.open, close: b.close }
+}
+
+pub fn Tree.p7_member_pos(t: Tree, m: P7Member) -> Option<Pos> {
+    if m.brackets { m.pos } else { t.npos(m.node) }
+}
+
+// ---- lists ----
+
+pub fn Tree.p7_new_list(mut t: Tree, move xs: Vec<u32>) -> u32 {
+    let h = t.lists.len().to_u32()
+    t.lists.push(move xs)
+    h
+}
+
+/// Append `x` to list `h`, creating it when nil; the list's handle.
+pub fn Tree.p7_lpush(mut t: Tree, h: u32, x: u32) -> u32 {
+    if h == P7_NIL { return t.p7_new_list([x]) }
+    t.lists[h.to_u64()].push(x)
+    h
+}
+
+pub fn Tree.p7_sep_one(mut t: Tree, x: u32) -> P7Sep { P7Sep { items: t.p7_new_list([x]) } }
+
+pub fn Tree.p7_sep_push(mut t: Tree, mut s: P7Sep, sep: u32, x: u32) {
+    s.seps = t.p7_lpush(s.seps, sep)
+    s.items = t.p7_lpush(s.items, x)
+}
+
+pub fn Tree.p7_lfirst(t: Tree, h: u32) -> Option<Pos> {
+    if h == P7_NIL { return .None }
+    let xs = t.lists[h.to_u64()]
+    if xs.len() > 0 { t.pos(xs[0]) } else { .None }
+}
+
+pub fn Tree.p7_llast(t: Tree, h: u32) -> Option<Pos> {
+    if h == P7_NIL { return .None }
+    let xs = t.lists[h.to_u64()]
+    if xs.len() > 0 { t.pos(xs[xs.len() - 1]) } else { .None }
+}
+
+/// Move the lists of all pending slots to `Tree.items`.
+pub fn Tree.p7_finish(mut t: Tree) {
+    for i in 0..t.slots.len() {
+        let x = t.slots[i]
+        if (x.kind == .Children || x.kind == .Toks) && x.b == P7_NIL {
+            let a = t.items.len().to_u32()
+            t.items.append_copy(t.lists[x.a.to_u64()])
+            t.slots[i].a = a
+            t.slots[i].b = t.items.len().to_u32()
+        }
+    }
+    t.lists = []
+}
+
+// ---- positions, `-1` for a missing side like Go ----
+
+pub fn Tree.p7_tok(t: Tree, a: u32) -> Option<Pos> { .Some(t.tok_pos(a)) }
+
+pub fn Tree.p7_toks(t: Tree, a: u32, b: u32) -> Option<Pos> { join(t.tpos(a), t.tpos(b)) }
+
+pub fn Tree.p7_tn(t: Tree, a: u32, b: Option<Pos>) -> Option<Pos> { join(t.tpos(a), b) }
+
+pub fn Tree.p7_nt(t: Tree, a: Option<Pos>, b: u32) -> Option<Pos> { join(a, t.tpos(b)) }
+
+pub fn Tree.p7_list(t: Tree, l: u32) -> Option<Pos> { join(t.p7_lfirst(l), t.p7_llast(l)) }
+
+pub fn Tree.p7_lt(t: Tree, l: u32, b: u32) -> Option<Pos> { join(t.p7_lfirst(l), t.tpos(b)) }
+
+pub fn Tree.p7_tl(t: Tree, a: u32, l: u32) -> Option<Pos> { join(t.tpos(a), t.p7_llast(l)) }
+
+pub fn Tree.p7_nl(t: Tree, a: Option<Pos>, l: u32) -> Option<Pos> { join(a, t.p7_llast(l)) }
+
+pub fn Tree.p7_ln(t: Tree, l: u32, b: Option<Pos>) -> Option<Pos> { join(t.p7_lfirst(l), b) }
+
+/// Go `NewOptionalListTokensPosition`: starts at `a` when the list is nil.
+pub fn Tree.p7_opt_lt(t: Tree, l: u32, a: u32, b: u32) -> Option<Pos> {
+    if l == P7_NIL { return t.p7_toks(a, b) }
+    join(t.p7_lfirst(l), t.tpos(b))
+}
+
+// ---- fields ----
+
+pub fn Tree.p7_kids(mut t: Tree, n: u32, f: Field, l: u32) {
+    if l != P7_NIL { t.put(n, f, .Children, l, P7_NIL) }
+}
+
+pub fn Tree.p7_tkns(mut t: Tree, n: u32, f: Field, l: u32) {
+    if l != P7_NIL { t.put(n, f, .Toks, l, P7_NIL) }
+}
+
+/// Set the items and separators of a separated list.
+pub fn Tree.p7_sep(mut t: Tree, n: u32, items: Field, seps: Field, s: P7Sep) {
+    t.p7_kids(n, items, s.items)
+    t.p7_tkns(n, seps, s.seps)
+}
+
+/// Append to list field `f` of node `n`, creating it when unset.
+pub fn Tree.p7_append(mut t: Tree, n: u32, f: Field, kind: SlotKind, x: u32) {
+    let s = t.find(n, f)
+    if s == NO_SLOT {
+        let h = t.p7_new_list([x])
+        t.put(n, f, kind, h, P7_NIL)
+        return
+    }
+    let l = t.slots[s.to_u64()].a.to_u64()
+    t.lists[l].push(x)
+}
+
+pub fn Tree.p7_push_kid(mut t: Tree, n: u32, f: Field, x: u32) { t.p7_append(n, f, .Children, x) }
+
+pub fn Tree.p7_push_tkn(mut t: Tree, n: u32, f: Field, x: u32) { t.p7_append(n, f, .Toks, x) }
+
+/// Copy field `f` of node `from` to node `to`, if set.
+pub fn Tree.p7_copy(mut t: Tree, from: u32, to: u32, f: Field) {
+    let s = t.find(from, f)
+    if s == NO_SLOT { return }
+    let x = t.slots[s.to_u64()]
+    t.put(to, f, x.kind, x.a, x.b)
+}
+
+/// Set the argument list fields of a call.
+pub fn Tree.p7_args(mut t: Tree, n: u32, a: P7Args) {
+    t.set_tok_opt(n, .OpenParenthesisTkn, a.open)
+    t.p7_kids(n, .Args, a.args)
+    t.p7_tkns(n, .SeparatorTkns, a.seps)
+    t.set_tok_opt(n, .CloseParenthesisTkn, a.close)
+}
+
+// ---- nodes ----
+
+/// A node of `kind` whose field `f` holds token `tok` and `Value` its text.
+pub fn Tree.p7_scalar(mut t: Tree, kind: Kind, f: Field, tok: u32) -> u32 {
+    let n = t.node(kind, t.p7_tok(tok))
+    t.set_value(n, .Value, tok)
+    t.set_tok(n, f, tok)
+    n
+}
+
+pub fn Tree.p7_ident(mut t: Tree, tok: u32) -> u32 { t.p7_scalar(.Identifier, .IdentifierTkn, tok) }
+
+pub fn Tree.p7_var(mut t: Tree, tok: u32) -> u32 {
+    let name = t.p7_ident(tok)
+    let n = t.node(.ExprVariable, t.p7_tok(tok))
+    t.set_child(n, .Name, name)
+    n
+}
+
+pub fn Tree.p7_name_part(mut t: Tree, tok: u32) -> u32 { t.p7_scalar(.NamePart, .StringTkn, tok) }
+
+pub fn Tree.p7_name(mut t: Tree, parts: P7Sep) -> u32 {
+    let n = t.node(.Name, t.p7_list(parts.items))
+    t.p7_sep(n, .Parts, .SeparatorTkns, parts)
+    n
+}
+
+pub fn Tree.p7_encapsed_part(mut t: Tree, tok: u32) -> u32 { t.p7_scalar(.ScalarEncapsedStringPart, .EncapsedStrTkn, tok) }
+
+pub fn Tree.p7_string(mut t: Tree, tok: u32) -> u32 { t.p7_scalar(.ScalarString, .StringTkn, tok) }
+
+pub fn Tree.p7_lnumber(mut t: Tree, tok: u32) -> u32 { t.p7_scalar(.ScalarLnumber, .NumberTkn, tok) }
+
+pub fn Tree.p7_dnumber(mut t: Tree, tok: u32) -> u32 { t.p7_scalar(.ScalarDnumber, .NumberTkn, tok) }
+
+pub fn Tree.p7_magic_const(mut t: Tree, tok: u32) -> u32 { t.p7_scalar(.ScalarMagicConstant, .MagicConstTkn, tok) }
+
+pub fn Tree.p7_inline_html(mut t: Tree, tok: u32) -> u32 { t.p7_scalar(.StmtInlineHtml, .InlineHtmlTkn, tok) }
+
+pub fn Tree.p7_nop(mut t: Tree, tok: u32) -> u32 {
+    let n = t.node(.StmtNop, t.p7_tok(tok))
+    t.set_tok(n, .SemiColonTkn, tok)
+    n
+}
+
+/// Statement list of an alternative syntax body.
+pub fn Tree.p7_stmt_list(mut t: Tree, stmts: u32) -> u32 {
+    let n = t.node(.StmtStmtList, t.p7_list(stmts))
+    t.p7_kids(n, .Stmts, stmts)
+    n
+}
+
+priv fn Tree.p7_atoi(t: Tree, tok: u32) -> bool {
+    let x = t.tokens[tok.to_u64()]
+    atoi(t.src[x.value_start.to_u64()..x.value_end.to_u64()])
+}
+
+/// `encaps_var_offset: T_NUM_STRING`.
+pub fn Tree.p7_num_string(mut t: Tree, tok: u32) -> u32 {
+    if t.p7_atoi(tok) { t.p7_lnumber(tok) } else { t.p7_string(tok) }
+}
+
+/// `encaps_var_offset: '-' T_NUM_STRING`.
+pub fn Tree.p7_negative_num_string(mut t: Tree, minus: u32, tok: u32) -> u32 {
+    let pos = t.p7_toks(minus, tok)
+    if t.p7_atoi(tok) {
+        let num = t.p7_lnumber(tok)
+        let n = t.node(.ExprUnaryMinus, pos)
+        t.set_tok(n, .MinusTkn, minus)
+        t.set_child(n, .Expr, num)
+        return n
+    }
+    let n = t.node(.ScalarString, pos)
+    t.set_tok(n, .MinusTkn, minus)
+    t.set_tok(n, .StringTkn, tok)
+    // `-` and the number are adjacent in the source
+    t.set_bytes(n, .Value, t.tok(minus).value_start, t.tok(tok).value_end)
+    n
+}
+
+/// `array_pair_list`: a single empty pair means no items.
+pub fn Tree.p7_array_pair_list(t: Tree, pairs: P7Sep) -> P7Sep {
+    if pairs.items == P7_NIL { return pairs }
+    let items = t.lists[pairs.items.to_u64()]
+    if items.len() == 1 {
+        let x = items[0]
+        if t.kind(x) == .ExprArrayItem && !t.has(x, .Key) && !t.has(x, .Val) { return P7Sep { items: P7_NIL, seps: pairs.seps } }
+    }
+    pairs
+}
+
+/// `parameter`, with or without a default value.
+pub fn Tree.p7_parameter(mut t: Tree, ty: Option<u32>, amp: Option<u32>, dots: Option<u32>, v: u32, eq: Option<u32>, def: Option<u32>) -> u32 {
+    let pos: Option<Pos> = .None
+    if eq.is_some() {
+        let end = t.npos(def)
+        if ty.is_some() {
+            pos = join(t.npos(ty), end)
+        } else if amp is .Some(a) {
+            pos = t.p7_tn(a, end)
+        } else if dots is .Some(d) {
+            pos = t.p7_tn(d, end)
+        } else {
+            pos = t.p7_tn(v, end)
+        }
+    } else if ty.is_some() {
+        pos = t.p7_nt(t.npos(ty), v)
+    } else if amp is .Some(a) {
+        pos = t.p7_toks(a, v)
+    } else if dots is .Some(d) {
+        pos = t.p7_toks(d, v)
+    } else {
+        pos = t.p7_tok(v)
+    }
+    let var = t.p7_var(v)
+    let n = t.node(.Parameter, pos)
+    t.set_child_opt(n, .Type, ty)
+    t.set_tok_opt(n, .AmpersandTkn, amp)
+    t.set_tok_opt(n, .VariadicTkn, dots)
+    t.set_child(n, .Var, var)
+    t.set_tok_opt(n, .EqualTkn, eq)
+    t.set_child_opt(n, .DefaultValue, def)
+    n
+}
+
+/// Binary expression for the operator token `op`.
+pub fn Tree.p7_binary(mut t: Tree, left: Option<u32>, op: u32, right: Option<u32>) -> u32 {
+    let n = t.node(binary_kind(t.tok_id(op)), join(t.npos(left), t.npos(right)))
+    t.set_child_opt(n, .Left, left)
+    t.set_tok(n, .OpTkn, op)
+    t.set_child_opt(n, .Right, right)
+    n
+}
+
+/// Assignment for the operator token `op`, except `=&`.
+pub fn Tree.p7_assign(mut t: Tree, var: Option<u32>, op: u32, expr: Option<u32>) -> u32 {
+    let id = t.tok_id(op)
+    let kind: Kind = if id == EQ { .ExprAssign } else if id == T_COALESCE_EQUAL { .ExprAssignCoalesce } else { assign_kind(id) }
+    let n = t.node(kind, join(t.npos(var), t.npos(expr)))
+    t.set_child_opt(n, .Var, var)
+    t.set_tok(n, .EqualTkn, op)
+    t.set_child_opt(n, .Expr, expr)
+    n
+}
+
+/// Prefix expression for the operator token `op`: casts, unary operators and
+/// the keywords taking one expression.
+pub fn Tree.p7_prefix(mut t: Tree, op: u32, expr: Option<u32>) -> u32 {
+    let (kind, field): (Kind, Field) = match t.tok_id(op) {
+        T_INT_CAST => (.ExprCastInt, .CastTkn),
+        T_DOUBLE_CAST => (.ExprCastDouble, .CastTkn),
+        T_STRING_CAST => (.ExprCastString, .CastTkn),
+        T_ARRAY_CAST => (.ExprCastArray, .CastTkn),
+        T_OBJECT_CAST => (.ExprCastObject, .CastTkn),
+        T_BOOL_CAST => (.ExprCastBool, .CastTkn),
+        T_UNSET_CAST => (.ExprCastUnset, .CastTkn),
+        T_CLONE => (.ExprClone, .CloneTkn),
+        T_PRINT => (.ExprPrint, .PrintTkn),
+        T_YIELD_FROM => (.ExprYieldFrom, .YieldFromTkn),
+        T_INCLUDE => (.ExprInclude, .IncludeOnceTkn),
+        T_INCLUDE_ONCE => (.ExprIncludeOnce, .IncludeOnceTkn),
+        T_REQUIRE => (.ExprRequire, .RequireTkn),
+        T_REQUIRE_ONCE => (.ExprRequireOnce, .RequireOnceTkn),
+        PLUS => (.ExprUnaryPlus, .PlusTkn),
+        MINUS => (.ExprUnaryMinus, .MinusTkn),
+        BANG => (.ExprBooleanNot, .ExclamationTkn),
+        TILDE => (.ExprBitwiseNot, .TildaTkn),
+        _ => (.ExprErrorSuppress, .AtTkn),
+    }
+    let n = t.node(kind, t.p7_tn(op, t.npos(expr)))
+    t.set_tok(n, field, op)
+    t.set_child_opt(n, .Expr, expr)
+    n
+}
+
+/// `T_INC variable`, `T_DEC variable`.
+pub fn Tree.p7_pre_inc_dec(mut t: Tree, op: u32, var: Option<u32>) -> u32 {
+    let inc = t.tok_id(op) == T_INC
+    let n = t.node(if inc { .ExprPreInc } else { .ExprPreDec }, t.p7_tn(op, t.npos(var)))
+    t.set_tok(n, if inc { .IncTkn } else { .DecTkn }, op)
+    t.set_child_opt(n, .Var, var)
+    n
+}
+
+/// `variable T_INC`, `variable T_DEC`.
+pub fn Tree.p7_post_inc_dec(mut t: Tree, var: Option<u32>, op: u32) -> u32 {
+    let inc = t.tok_id(op) == T_INC
+    let n = t.node(if inc { .ExprPostInc } else { .ExprPostDec }, t.p7_nt(t.npos(var), op))
+    t.set_child_opt(n, .Var, var)
+    t.set_tok(n, if inc { .IncTkn } else { .DecTkn }, op)
+    n
+}
+
+pub fn Tree.p7_heredoc(mut t: Tree, open: u32, parts: u32, close: u32) -> u32 {
+    let n = t.node(.ScalarHeredoc, t.p7_toks(open, close))
+    t.set_tok(n, .OpenHeredocTkn, open)
+    t.p7_kids(n, .Parts, parts)
+    t.set_tok(n, .CloseHeredocTkn, close)
+    n
+}
+
+/// `'(' expr ')'`.
+pub fn Tree.p7_brackets(mut t: Tree, open: u32, expr: Option<u32>, close: u32) -> u32 {
+    let n = t.node(.ExprBrackets, t.p7_toks(open, close))
+    t.set_tok(n, .OpenParenthesisTkn, open)
+    t.set_child_opt(n, .Expr, expr)
+    t.set_tok(n, .CloseParenthesisTkn, close)
+    n
+}
+
+/// `var[dim]` or `var{dim}`.
+pub fn Tree.p7_dim_fetch(mut t: Tree, var: Option<u32>, open: u32, dim: Option<u32>, close: u32) -> u32 {
+    let n = t.node(.ExprArrayDimFetch, t.p7_nt(t.npos(var), close))
+    t.set_child_opt(n, .Var, var)
+    t.set_tok(n, .OpenBracketTkn, open)
+    t.set_child_opt(n, .Dim, dim)
+    t.set_tok(n, .CloseBracketTkn, close)
+    n
+}
+
+/// Set member `field` of node `n`, with its curly brackets if any.
+priv fn Tree.p7_set_member(mut t: Tree, n: u32, field: Field, m: P7Member) {
+    if m.brackets { t.set_tok(n, .OpenCurlyBracketTkn, m.open) }
+    t.set_child_opt(n, field, m.node)
+    if m.brackets { t.set_tok(n, .CloseCurlyBracketTkn, m.close) }
+}
+
+/// `var->prop`.
+pub fn Tree.p7_property_fetch(mut t: Tree, var: Option<u32>, arrow: u32, prop: P7Member) -> u32 {
+    let n = t.node(.ExprPropertyFetch, join(t.npos(var), t.p7_member_pos(prop)))
+    t.set_child_opt(n, .Var, var)
+    t.set_tok(n, .ObjectOperatorTkn, arrow)
+    t.p7_set_member(n, .Prop, prop)
+    n
+}
+
+/// `var->method(args)`.
+pub fn Tree.p7_method_call(mut t: Tree, var: Option<u32>, arrow: u32, method: P7Member, args: P7Args) -> u32 {
+    let n = t.node(.ExprMethodCall, join(t.npos(var), args.pos))
+    t.set_child_opt(n, .Var, var)
+    t.set_tok(n, .ObjectOperatorTkn, arrow)
+    t.p7_set_member(n, .Method, method)
+    t.p7_args(n, args)
+    n
+}
+
+/// `class::method(args)`.
+pub fn Tree.p7_static_call(mut t: Tree, class: Option<u32>, dc: u32, method: P7Member, args: P7Args) -> u32 {
+    let n = t.node(.ExprStaticCall, join(t.npos(class), args.pos))
+    t.set_child_opt(n, .Class, class)
+    t.set_tok(n, .DoubleColonTkn, dc)
+    t.p7_set_member(n, .Call, method)
+    t.p7_args(n, args)
+    n
+}
+
+/// `function(args)`.
+pub fn Tree.p7_function_call(mut t: Tree, function: Option<u32>, args: P7Args) -> u32 {
+    let n = t.node(.ExprFunctionCall, join(t.npos(function), args.pos))
+    t.set_child_opt(n, .Function, function)
+    t.p7_args(n, args)
+    n
+}
+
+/// `class::$prop`.
+pub fn Tree.p7_static_prop(mut t: Tree, class: Option<u32>, dc: u32, prop: Option<u32>) -> u32 {
+    let n = t.node(.ExprStaticPropertyFetch, join(t.npos(class), t.npos(prop)))
+    t.set_child_opt(n, .Class, class)
+    t.set_tok(n, .DoubleColonTkn, dc)
+    t.set_child_opt(n, .Prop, prop)
+    n
+}
+
+/// `class::CONST`.
+pub fn Tree.p7_class_const(mut t: Tree, class: Option<u32>, dc: u32, name: u32) -> u32 {
+    let c = t.p7_ident(name)
+    let n = t.node(.ExprClassConstFetch, t.p7_nt(t.npos(class), name))
+    t.set_child_opt(n, .Class, class)
+    t.set_tok(n, .DoubleColonTkn, dc)
+    t.set_child(n, .Const, c)
+    n
+}
+
+/// `ExprList` or `ExprArray` of `list(...)`, `array(...)` or `[...]`.
+pub fn Tree.p7_array(mut t: Tree, kind: Kind, keyword: Option<u32>, open: u32, pairs: P7Sep, close: u32) -> u32 {
+    let n = t.node(kind, t.p7_toks(keyword ?? open, close))
+    t.set_tok_opt(n, if kind == .ExprList { .ListTkn } else { .ArrayTkn }, keyword)
+    t.set_tok(n, .OpenBracketTkn, open)
+    t.p7_sep(n, .Items, .SeparatorTkns, pairs)
+    t.set_tok(n, .CloseBracketTkn, close)
+    n
+}
+
+/// `T_EXIT exit_expr`; `parens` is an `ExprBrackets` node.
+pub fn Tree.p7_exit(mut t: Tree, exit: u32, parens: Option<u32>) -> u32 {
+    let .Some(b) = parens else {
+        let n = t.node(.ExprExit, t.p7_tok(exit))
+        t.set_tok(n, .ExitTkn, exit)
+        return n
+    }
+    let close = t.tok_of(b, .CloseParenthesisTkn) ?? 0
+    let n = t.node(.ExprExit, t.p7_toks(exit, close))
+    t.set_tok(n, .ExitTkn, exit)
+    t.p7_copy(b, n, .OpenParenthesisTkn)
+    t.p7_copy(b, n, .Expr)
+    t.set_tok(n, .CloseParenthesisTkn, close)
+    n
+}

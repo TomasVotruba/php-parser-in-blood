@@ -1,0 +1,1 @@
+<? while (1) : break(3); endwhile;

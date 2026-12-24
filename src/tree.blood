@@ -78,6 +78,8 @@ pub struct Tree {
     pub slots: Vec<Slot>
     /// Node and token lists of the slots, back to back.
     pub items: Vec<u32>
+    /// Lists still growing while the php7 parser runs, moved to `items` when it ends.
+    pub lists: Vec<Vec<u32>> = []
 }
 
 pub fn Tree.new(move src: Vec<u8>) -> Tree {

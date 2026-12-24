@@ -1,0 +1,844 @@
+// php7 expressions: precedence climbing with the `%left`/`%right`/`%nonassoc`
+// levels of `php7.y`, and the variable/dereference chains. Port of
+// php-parser-in-rust `src/php7/expr.rs`.
+namespace php_parser
+
+/// What a parsed chain may still be extended with.
+@derive(Copy, Eq)
+pub enum P7K {
+    /// `variable`: assignable, dereferencable.
+    V
+    /// `dereferencable` but not a variable: `(expr)`, array and string literals.
+    D
+    /// `constant` from a bare name: takes `[`.
+    C
+    /// `constant` from `class::NAME`: takes `[`.
+    K
+    /// `class_name`: only `::` may follow.
+    N
+    /// Anything else.
+    E
+}
+
+@derive(Copy)
+pub struct P7Chain {
+    pub node: u32
+    pub k: P7K
+}
+
+priv const P7_ASSIGN: u8 = 10
+priv const P7_ARROW: u8 = 8
+
+/// Precedence level of a binary operator, 0 when `id` is none.
+priv fn p7_binary_level(id: i32) -> u8 {
+    match id {
+        T_LOGICAL_OR => 3,
+        T_LOGICAL_XOR => 4,
+        T_LOGICAL_AND => 5,
+        QUESTION => 11,
+        T_COALESCE => 12,
+        T_BOOLEAN_OR => 13,
+        T_BOOLEAN_AND => 14,
+        PIPE => 15,
+        CARET => 16,
+        AMP => 17,
+        T_IS_EQUAL | T_IS_NOT_EQUAL | T_IS_IDENTICAL | T_IS_NOT_IDENTICAL | T_SPACESHIP => 18,
+        LT | GT | T_IS_SMALLER_OR_EQUAL | T_IS_GREATER_OR_EQUAL => 19,
+        T_SL | T_SR => 20,
+        PLUS | MINUS | DOT => 21,
+        STAR | SLASH | PERCENT => 22,
+        T_INSTANCEOF => 24,
+        T_POW => 26,
+        _ => 0,
+    }
+}
+
+priv fn p7_is_right(level: u8) -> bool {
+    level == 6 || level == 7 || level == 8 || level == 9 || level == 12 || level == 23 || level == 25 || level == 26 || level == 27
+}
+
+priv fn p7_is_nonassoc(level: u8) -> bool { level == 18 || level == 19 || level == 24 || level == 28 }
+
+priv fn p7_is_assign_op(id: i32) -> bool { id == EQ || is_assign_op(id) }
+
+/// FIRST(expr).
+pub fn p7_starts_expr(id: i32) -> bool {
+    match id {
+        T_VARIABLE | DOLLAR | T_STRING | T_NAMESPACE | T_NS_SEPARATOR | T_STATIC | LPAREN | LBRACKET | T_ARRAY
+            | T_LIST | T_CONSTANT_ENCAPSED_STRING | T_LNUMBER | T_DNUMBER | T_LINE | T_FILE | T_DIR | T_TRAIT_C
+            | T_METHOD_C | T_FUNC_C | T_NS_C | T_CLASS_C | T_START_HEREDOC | DQUOTE | BACKTICK | T_NEW | T_CLONE
+            | T_INC | T_DEC | PLUS | MINUS | BANG | TILDE | AT | T_INT_CAST | T_DOUBLE_CAST | T_STRING_CAST
+            | T_ARRAY_CAST | T_OBJECT_CAST | T_BOOL_CAST | T_UNSET_CAST | T_EXIT | T_PRINT | T_YIELD | T_YIELD_FROM
+            | T_FUNCTION | T_FN | T_ISSET | T_EMPTY | T_INCLUDE | T_INCLUDE_ONCE | T_EVAL | T_REQUIRE
+            | T_REQUIRE_ONCE => true,
+        _ => false,
+    }
+}
+
+/// `expr`.
+pub fn P7Parser.expr(mut p: P7Parser) -> u32 fails { P7Fail } { p.expr_bp(0)? }
+
+/// `optional_expr`.
+pub fn P7Parser.optional_expr(mut p: P7Parser) -> Option<u32> fails { P7Fail } {
+    if p7_starts_expr(p.id) { .Some(p.expr()?) } else { .None }
+}
+
+/// The `expr` operand of a rule with precedence `level`.
+pub fn P7Parser.expr_bp(mut p: P7Parser, level: u8) -> u32 fails { P7Fail } {
+    let left = p.unary()?
+    p.binary_loop(left, level)?
+}
+
+/// Extend `left` with binary operators that bind tighter than `level`.
+priv fn P7Parser.binary_loop(mut p: P7Parser, start: u32, level: u8) -> u32 fails { P7Fail } {
+    let left = start
+    loop {
+        let lv = p7_binary_level(p.id)
+        if lv == 0 || lv < level { return left }
+        if lv == level {
+            if p7_is_nonassoc(lv) { fail P7Fail {} }
+            if !p7_is_right(lv) { return left }
+        }
+        let op = p.bump()
+        let id = p.t.tok_id(op)
+        if id == QUESTION {
+            let colon: u32 = 0
+            let t: Option<u32> = .None
+            if p.id == COLON {
+                colon = p.bump()
+            } else {
+                t = .Some(p.expr()?)
+                colon = p.expect(COLON)?
+            }
+            let f = p.expr_bp(11)?
+            let n = p.t.node(.ExprTernary, join(p.t.pos(left), p.t.pos(f)))
+            p.t.set_child(n, .Cond, left)
+            p.t.set_tok(n, .QuestionTkn, op)
+            p.t.set_child_opt(n, .IfTrue, t)
+            p.t.set_tok(n, .ColonTkn, colon)
+            p.t.set_child(n, .IfFalse, f)
+            left = n
+        } else if id == T_INSTANCEOF {
+            let class = p.class_name_reference()?
+            let n = p.t.node(.ExprInstanceOf, join(p.t.pos(left), p.t.pos(class)))
+            p.t.set_child(n, .Expr, left)
+            p.t.set_tok(n, .InstanceOfTkn, op)
+            p.t.set_child(n, .Class, class)
+            left = n
+        } else {
+            let right = p.expr_bp(lv)?
+            left = p.t.p7_binary(.Some(left), op, .Some(right))
+        }
+    }
+}
+
+/// Prefix operators, primaries, and assignments to variables.
+priv fn P7Parser.unary(mut p: P7Parser) -> u32 fails { P7Fail } {
+    match p.id {
+        T_INC | T_DEC => {
+            let op = p.bump()
+            let v = p.variable()?
+            p.t.p7_pre_inc_dec(op, .Some(v))
+        },
+        PLUS | MINUS | TILDE | AT | T_INT_CAST | T_DOUBLE_CAST | T_STRING_CAST | T_ARRAY_CAST | T_OBJECT_CAST
+            | T_BOOL_CAST | T_UNSET_CAST => p.prefix(25)?,
+        BANG => p.prefix(23)?,
+        T_CLONE => p.prefix(28)?,
+        T_PRINT => p.prefix(6)?,
+        T_YIELD_FROM => p.prefix(9)?,
+        T_INCLUDE | T_INCLUDE_ONCE | T_REQUIRE | T_REQUIRE_ONCE => p.prefix(1)?,
+        T_YIELD => {
+            let k = p.bump()
+            if !p7_starts_expr(p.id) {
+                let n = p.t.node(.ExprYield, p.t.p7_tok(k))
+                p.t.set_tok(n, .YieldTkn, k)
+                return n
+            }
+            let v = p.expr_bp(7)?
+            if p.id == T_DOUBLE_ARROW {
+                let arrow = p.bump()
+                let val = p.expr_bp(P7_ARROW)?
+                let n = p.t.node(.ExprYield, p.t.p7_tn(k, p.t.pos(val)))
+                p.t.set_tok(n, .YieldTkn, k)
+                p.t.set_child(n, .Key, v)
+                p.t.set_tok(n, .DoubleArrowTkn, arrow)
+                p.t.set_child(n, .Val, val)
+                return n
+            }
+            let n = p.t.node(.ExprYield, p.t.p7_tn(k, p.t.pos(v)))
+            p.t.set_tok(n, .YieldTkn, k)
+            p.t.set_child(n, .Val, v)
+            n
+        },
+        T_LIST => {
+            let k = p.bump()
+            let o = p.expect(LPAREN)?
+            let pairs = p.array_pair_list()?
+            let c = p.expect(RPAREN)?
+            if p.id != EQ { fail P7Fail {} }
+            let list = p.t.p7_array(.ExprList, .Some(k), o, pairs, c)
+            p.list_assign(list)?
+        },
+        _ => {
+            let ch = p.chain()?
+            if ch.k == .V { p.variable_suffix(ch.node)? } else { ch.node }
+        },
+    }
+}
+
+/// `op expr` with the rule precedence `level`.
+priv fn P7Parser.prefix(mut p: P7Parser, level: u8) -> u32 fails { P7Fail } {
+    let op = p.bump()
+    let expr = p.expr_bp(level)?
+    p.t.p7_prefix(op, .Some(expr))
+}
+
+/// `list '=' expr` for a parsed `ExprList`.
+priv fn P7Parser.list_assign(mut p: P7Parser, list: u32) -> u32 fails { P7Fail } {
+    let eq = p.bump()
+    let expr = p.expr_bp(P7_ASSIGN)?
+    let n = p.t.node(.ExprAssign, join(p.t.pos(list), p.t.pos(expr)))
+    p.t.set_child(n, .Var, list)
+    p.t.set_tok(n, .EqualTkn, eq)
+    p.t.set_child(n, .Expr, expr)
+    n
+}
+
+/// Assignment or `++`/`--` after a variable.
+priv fn P7Parser.variable_suffix(mut p: P7Parser, v: u32) -> u32 fails { P7Fail } {
+    let id = p.id
+    if p7_is_assign_op(id) {
+        let op = p.bump()
+        if id == EQ && p.id == AMP {
+            let amp = p.bump()
+            let expr = p.expr_bp(17)?
+            let n = p.t.node(.ExprAssignReference, join(p.t.pos(v), p.t.pos(expr)))
+            p.t.set_child(n, .Var, v)
+            p.t.set_tok(n, .EqualTkn, op)
+            p.t.set_tok(n, .AmpersandTkn, amp)
+            p.t.set_child(n, .Expr, expr)
+            return n
+        }
+        let expr = p.expr_bp(P7_ASSIGN)?
+        return p.t.p7_assign(.Some(v), op, .Some(expr))
+    }
+    if id == T_INC || id == T_DEC {
+        let op = p.bump()
+        return p.t.p7_post_inc_dec(.Some(v), op)
+    }
+    v
+}
+
+/// `variable`.
+pub fn P7Parser.variable(mut p: P7Parser) -> u32 fails { P7Fail } {
+    let ch = p.chain()?
+    if ch.k != .V { fail P7Fail {} }
+    ch.node
+}
+
+/// `simple_variable`.
+pub fn P7Parser.simple_variable(mut p: P7Parser) -> u32 fails { P7Fail } {
+    if p.id == T_VARIABLE {
+        let tok = p.bump()
+        return p.t.p7_var(tok)
+    }
+    if p.id != DOLLAR { fail P7Fail {} }
+    let d = p.bump()
+    if p.id == LBRACE {
+        let o = p.bump()
+        let expr = p.expr()?
+        let c = p.expect(RBRACE)?
+        let n = p.t.node(.ExprVariable, p.t.p7_toks(d, c))
+        p.t.set_tok(n, .DollarTkn, d)
+        p.t.set_tok(n, .OpenCurlyBracketTkn, o)
+        p.t.set_child(n, .Name, expr)
+        p.t.set_tok(n, .CloseCurlyBracketTkn, c)
+        return n
+    }
+    let v = p.simple_variable()?
+    let n = p.t.node(.ExprVariable, p.t.p7_tn(d, p.t.pos(v)))
+    p.t.set_tok(n, .DollarTkn, d)
+    p.t.set_child(n, .Name, v)
+    n
+}
+
+/// A primary expression with its dereference chain.
+priv fn P7Parser.chain(mut p: P7Parser) -> P7Chain fails { P7Fail } {
+    let node: u32 = 0
+    let k: P7K = .E
+    match p.id {
+        T_VARIABLE => {
+            let tok = p.bump()
+            node = p.t.p7_var(tok)
+            k = .V
+        },
+        DOLLAR => {
+            node = p.simple_variable()?
+            k = .V
+        },
+        T_STRING | T_NAMESPACE | T_NS_SEPARATOR => {
+            let name = p.name()?
+            if p.id == LPAREN {
+                let args = p.argument_list()?
+                node = p.t.p7_function_call(.Some(name), args)
+                k = .V
+            } else if p.id == T_PAAMAYIM_NEKUDOTAYIM {
+                node = name
+                k = .N
+            } else {
+                node = p.t.node(.ExprConstFetch, p.t.pos(name))
+                p.t.set_child(node, .Const, name)
+                k = .C
+            }
+        },
+        T_STATIC => {
+            if p.peek(1) == T_PAAMAYIM_NEKUDOTAYIM {
+                let tok = p.bump()
+                node = p.t.p7_ident(tok)
+                k = .N
+            } else {
+                let s = p.bump()
+                let f = p.inline_function()?
+                let kind = p.t.kind(f)
+                if kind == .ExprClosure || kind == .ExprArrowFunction {
+                    p.t.set_pos(f, p.t.p7_tn(s, p.t.pos(f)))
+                    p.t.set_tok(f, .StaticTkn, s)
+                }
+                return P7Chain { node: f, k: .E }
+            }
+        },
+        LPAREN => {
+            let o = p.bump()
+            let expr = p.expr()?
+            let c = p.expect(RPAREN)?
+            node = p.t.p7_brackets(o, .Some(expr), c)
+            k = .D
+        },
+        LBRACKET => {
+            let o = p.bump()
+            let pairs = p.array_pair_list()?
+            let c = p.expect(RBRACKET)?
+            if p.id == EQ {
+                let list = p.t.p7_array(.ExprList, .None, o, pairs, c)
+                return P7Chain { node: p.list_assign(list)?, k: .E }
+            }
+            node = p.t.p7_array(.ExprArray, .None, o, pairs, c)
+            k = .D
+        },
+        T_ARRAY => {
+            let kw = p.bump()
+            let o = p.expect(LPAREN)?
+            let pairs = p.array_pair_list()?
+            let c = p.expect(RPAREN)?
+            node = p.t.p7_array(.ExprArray, .Some(kw), o, pairs, c)
+            k = .D
+        },
+        T_CONSTANT_ENCAPSED_STRING => {
+            let tok = p.bump()
+            node = p.t.p7_string(tok)
+            k = .D
+        },
+        _ => return P7Chain { node: p.primary()?, k: .E },
+    }
+    p.postfix(node, k)?
+}
+
+/// Extend a chain with `[]`, `{}`, `->`, `::` and calls.
+pub fn P7Parser.postfix(mut p: P7Parser, start: u32, start_k: P7K) -> P7Chain fails { P7Fail } {
+    let node = start
+    let k = start_k
+    loop {
+        let id = p.id
+        if id == LBRACKET && k != .N && k != .E {
+            let o = p.bump()
+            let dim: Option<u32> = if p.id == RBRACKET { .None } else { .Some(p.expr()?) }
+            let c = p.expect(RBRACKET)?
+            node = p.t.p7_dim_fetch(.Some(node), o, dim, c)
+            k = .V
+        } else if id == LBRACE && (k == .V || k == .D) {
+            let o = p.bump()
+            let dim = p.expr()?
+            let c = p.expect(RBRACE)?
+            node = p.t.p7_dim_fetch(.Some(node), o, .Some(dim), c)
+            k = .V
+        } else if id == T_OBJECT_OPERATOR && (k == .V || k == .D) {
+            let arrow = p.bump()
+            let prop = p.property_name()?
+            if p.id == LPAREN {
+                let args = p.argument_list()?
+                node = p.t.p7_method_call(.Some(node), arrow, prop, args)
+            } else {
+                node = p.t.p7_property_fetch(.Some(node), arrow, prop)
+            }
+            k = .V
+        } else if id == T_PAAMAYIM_NEKUDOTAYIM && (k == .V || k == .D || k == .N) {
+            let dc = p.bump()
+            if p.id == T_VARIABLE || p.id == DOLLAR {
+                let sv = p.simple_variable()?
+                if p.id == LPAREN {
+                    let args = p.argument_list()?
+                    node = p.t.p7_static_call(.Some(node), dc, P7Member.of(.Some(sv)), args)
+                } else {
+                    node = p.t.p7_static_prop(.Some(node), dc, .Some(sv))
+                }
+                k = .V
+            } else if p.id == LBRACE {
+                let b = p.braced_expr()?
+                if p.id != LPAREN { fail P7Fail {} }
+                let args = p.argument_list()?
+                node = p.t.p7_static_call(.Some(node), dc, P7Member.of_brackets(b), args)
+                k = .V
+            } else {
+                let name = p.identifier()?
+                if p.id == LPAREN {
+                    let args = p.argument_list()?
+                    let id = p.t.p7_ident(name)
+                    node = p.t.p7_static_call(.Some(node), dc, P7Member.of(.Some(id)), args)
+                    k = .V
+                } else {
+                    node = p.t.p7_class_const(.Some(node), dc, name)
+                    k = .K
+                }
+            }
+        } else if id == LPAREN && (k == .V || k == .D) {
+            let args = p.argument_list()?
+            node = p.t.p7_function_call(.Some(node), args)
+            k = .V
+        } else {
+            if k == .N { fail P7Fail {} }
+            return P7Chain { node, k }
+        }
+    }
+}
+
+/// `'{' expr '}'` of `member_name` and `property_name`.
+priv fn P7Parser.braced_expr(mut p: P7Parser) -> P7Brackets fails { P7Fail } {
+    let o = p.bump()
+    let expr = p.expr()?
+    let c = p.expect(RBRACE)?
+    P7Brackets { pos: p.t.p7_toks(o, c), open: o, child: .Some(expr), close: c }
+}
+
+/// `property_name`.
+priv fn P7Parser.property_name(mut p: P7Parser) -> P7Member fails { P7Fail } {
+    if p.id == T_STRING {
+        let tok = p.bump()
+        return P7Member.of(.Some(p.t.p7_ident(tok)))
+    }
+    if p.id == LBRACE { return P7Member.of_brackets(p.braced_expr()?) }
+    P7Member.of(.Some(p.simple_variable()?))
+}
+
+/// `class_name_reference`.
+priv fn P7Parser.class_name_reference(mut p: P7Parser) -> u32 fails { P7Fail } {
+    let node: u32 = 0
+    if p.id == T_STATIC {
+        let tok = p.bump()
+        node = p.t.p7_ident(tok)
+    } else if p.id == T_STRING || p.id == T_NAMESPACE || p.id == T_NS_SEPARATOR {
+        node = p.name()?
+    } else {
+        node = p.simple_variable()?
+    }
+    let class_name = p.t.kind(node) != .ExprVariable
+    loop {
+        let id = p.id
+        if id == LBRACKET && !class_name {
+            let o = p.bump()
+            let dim: Option<u32> = if p.id == RBRACKET { .None } else { .Some(p.expr()?) }
+            let c = p.expect(RBRACKET)?
+            node = p.t.p7_dim_fetch(.Some(node), o, dim, c)
+        } else if id == LBRACE && !class_name {
+            let o = p.bump()
+            let dim = p.expr()?
+            let c = p.expect(RBRACE)?
+            node = p.t.p7_dim_fetch(.Some(node), o, .Some(dim), c)
+        } else if id == T_OBJECT_OPERATOR && !class_name {
+            let arrow = p.bump()
+            let prop = p.property_name()?
+            node = p.t.p7_property_fetch(.Some(node), arrow, prop)
+        } else if id == T_PAAMAYIM_NEKUDOTAYIM {
+            let dc = p.bump()
+            let sv = p.simple_variable()?
+            node = p.t.p7_static_prop(.Some(node), dc, .Some(sv))
+            class_name = false
+        } else {
+            return node
+        }
+    }
+}
+
+/// `argument_list`.
+pub fn P7Parser.argument_list(mut p: P7Parser) -> P7Args fails { P7Fail } {
+    let o = p.expect(LPAREN)?
+    let args = P7Args {}
+    if p.id != RPAREN {
+        let first = p.argument()?
+        args.args = p.t.p7_new_list([first])
+        while p.id == COMMA {
+            args.seps = p.t.p7_lpush(args.seps, p.bump())
+            if p.id == RPAREN { break }
+            let arg = p.argument()?
+            args.args = p.t.p7_lpush(args.args, arg)
+        }
+    }
+    let c = p.expect(RPAREN)?
+    args.pos = p.t.p7_toks(o, c)
+    args.open = .Some(o)
+    args.close = .Some(c)
+    args
+}
+
+priv fn P7Parser.argument(mut p: P7Parser) -> u32 fails { P7Fail } {
+    if p.id == T_ELLIPSIS || p.id == AMP {
+        let dots = p.id == T_ELLIPSIS
+        let x = p.bump()
+        let expr = if dots { p.expr()? } else { p.variable()? }
+        let n = p.t.node(.Argument, p.t.p7_tn(x, p.t.pos(expr)))
+        p.t.set_tok(n, if dots { .VariadicTkn } else { .AmpersandTkn }, x)
+        p.t.set_child(n, .Expr, expr)
+        return n
+    }
+    let expr = p.expr()?
+    let n = p.t.node(.Argument, p.t.pos(expr))
+    p.t.set_child(n, .Expr, expr)
+    n
+}
+
+/// `array_pair_list`.
+pub fn P7Parser.array_pair_list(mut p: P7Parser) -> P7Sep fails { P7Fail } {
+    let first = p.possible_array_pair()?
+    let pairs = p.t.p7_sep_one(first)
+    while p.id == COMMA {
+        let sep = p.bump()
+        let pair = p.possible_array_pair()?
+        p.t.p7_sep_push(mut pairs, sep, pair)
+    }
+    p.t.p7_array_pair_list(pairs)
+}
+
+/// An `ExprArrayItem`.
+priv fn P7Parser.item(mut p: P7Parser, pos: Option<Pos>, key: Option<u32>, arrow: Option<u32>, amp: Option<u32>, dots: Option<u32>, val: Option<u32>) -> u32 {
+    let n = p.t.node(.ExprArrayItem, pos)
+    p.t.set_child_opt(n, .Key, key)
+    p.t.set_tok_opt(n, .DoubleArrowTkn, arrow)
+    p.t.set_tok_opt(n, .AmpersandTkn, amp)
+    p.t.set_tok_opt(n, .EllipsisTkn, dots)
+    p.t.set_child_opt(n, .Val, val)
+    n
+}
+
+priv fn P7Parser.possible_array_pair(mut p: P7Parser) -> u32 fails { P7Fail } {
+    match p.id {
+        COMMA | RBRACKET | RPAREN => p.t.node(.ExprArrayItem, .None),
+        AMP => {
+            let amp = p.bump()
+            let v = p.variable()?
+            p.item(p.t.p7_tn(amp, p.t.pos(v)), .None, .None, .Some(amp), .None, .Some(v))
+        },
+        T_ELLIPSIS => {
+            let dots = p.bump()
+            let v = p.expr()?
+            p.item(p.t.p7_tn(dots, p.t.pos(v)), .None, .None, .None, .Some(dots), .Some(v))
+        },
+        T_LIST => {
+            let pl = p.pair_list()?
+            if pl.end == NO_SLOT { return p.pair_value(pl.node)? }
+            let kw = p.t.tok_of(pl.node, .ListTkn) ?? 0
+            p.item(p.t.p7_toks(kw, pl.end), .None, .None, .None, .None, .Some(pl.node))
+        },
+        _ => {
+            let key = p.expr()?
+            p.pair_value(key)?
+        },
+    }
+}
+
+/// A `list(...)` inside an array pair, and its closing token when it stands
+/// alone (`NO_SLOT` for an assignment).
+@derive(Copy)
+priv struct P7PairList {
+    node: u32
+    end: u32
+}
+
+priv fn P7Parser.pair_list(mut p: P7Parser) -> P7PairList fails { P7Fail } {
+    let k = p.bump()
+    let o = p.expect(LPAREN)?
+    let pairs = p.array_pair_list()?
+    let c = p.expect(RPAREN)?
+    let list = p.t.p7_array(.ExprList, .Some(k), o, pairs, c)
+    if p.id == EQ {
+        let assign = p.list_assign(list)?
+        return P7PairList { node: p.binary_loop(assign, 0)?, end: NO_SLOT }
+    }
+    P7PairList { node: list, end: c }
+}
+
+/// The rest of an array pair after its first expression.
+priv fn P7Parser.pair_value(mut p: P7Parser, first: u32) -> u32 fails { P7Fail } {
+    if p.id != T_DOUBLE_ARROW { return p.item(p.t.pos(first), .None, .None, .None, .None, .Some(first)) }
+    let arrow = p.bump()
+    if p.id == AMP {
+        let amp = p.bump()
+        let v = p.variable()?
+        return p.item(join(p.t.pos(first), p.t.pos(v)), .Some(first), .Some(arrow), .Some(amp), .None, .Some(v))
+    }
+    if p.id == T_LIST {
+        let pl = p.pair_list()?
+        let pos = if pl.end != NO_SLOT { p.t.p7_nt(p.t.pos(first), pl.end) } else { join(p.t.pos(first), p.t.pos(pl.node)) }
+        return p.item(pos, .Some(first), .Some(arrow), .None, .None, .Some(pl.node))
+    }
+    let v = p.expr()?
+    p.item(join(p.t.pos(first), p.t.pos(v)), .Some(first), .Some(arrow), .None, .None, .Some(v))
+}
+
+/// `T_X '(' expr ')'` of `empty` and `eval`.
+priv fn P7Parser.paren_expr(mut p: P7Parser, kind: Kind, field: Field) -> u32 fails { P7Fail } {
+    let k = p.bump()
+    let o = p.expect(LPAREN)?
+    let expr = p.expr()?
+    let c = p.expect(RPAREN)?
+    let n = p.t.node(kind, p.t.p7_toks(k, c))
+    p.t.set_tok(n, field, k)
+    p.t.set_tok(n, .OpenParenthesisTkn, o)
+    p.t.set_child(n, .Expr, expr)
+    p.t.set_tok(n, .CloseParenthesisTkn, c)
+    n
+}
+
+/// Expressions that never start a dereference chain.
+priv fn P7Parser.primary(mut p: P7Parser) -> u32 fails { P7Fail } {
+    match p.id {
+        T_LNUMBER => {
+            let tok = p.bump()
+            p.t.p7_lnumber(tok)
+        },
+        T_DNUMBER => {
+            let tok = p.bump()
+            p.t.p7_dnumber(tok)
+        },
+        T_LINE | T_FILE | T_DIR | T_TRAIT_C | T_METHOD_C | T_FUNC_C | T_NS_C | T_CLASS_C => {
+            let tok = p.bump()
+            p.t.p7_magic_const(tok)
+        },
+        T_START_HEREDOC => {
+            let o = p.bump()
+            let parts = P7_NIL
+            if p.id == T_END_HEREDOC {
+                parts = P7_NIL
+            } else if p.id == T_ENCAPSED_AND_WHITESPACE && p.peek(1) == T_END_HEREDOC {
+                let tok = p.bump()
+                let part = p.t.p7_encapsed_part(tok)
+                parts = p.t.p7_new_list([part])
+            } else {
+                parts = p.encaps_list()?
+            }
+            let c = p.expect(T_END_HEREDOC)?
+            p.t.p7_heredoc(o, parts, c)
+        },
+        DQUOTE => {
+            let o = p.bump()
+            let parts = p.encaps_list()?
+            let c = p.expect(DQUOTE)?
+            let n = p.t.node(.ScalarEncapsed, p.t.p7_toks(o, c))
+            p.t.set_tok(n, .OpenQuoteTkn, o)
+            p.t.p7_kids(n, .Parts, parts)
+            p.t.set_tok(n, .CloseQuoteTkn, c)
+            n
+        },
+        BACKTICK => {
+            let o = p.bump()
+            let parts = P7_NIL
+            if p.id == BACKTICK {
+                parts = p.t.p7_new_list([])
+            } else if p.id == T_ENCAPSED_AND_WHITESPACE && p.peek(1) == BACKTICK {
+                let tok = p.bump()
+                let part = p.t.p7_encapsed_part(tok)
+                parts = p.t.p7_new_list([part])
+            } else {
+                parts = p.encaps_list()?
+            }
+            let c = p.expect(BACKTICK)?
+            let n = p.t.node(.ExprShellExec, p.t.p7_toks(o, c))
+            p.t.set_tok(n, .OpenBacktickTkn, o)
+            p.t.p7_kids(n, .Parts, parts)
+            p.t.set_tok(n, .CloseBacktickTkn, c)
+            n
+        },
+        T_NEW => p.new_expr()?,
+        T_EXIT => {
+            let k = p.bump()
+            if p.id != LPAREN { return p.t.p7_exit(k, .None) }
+            let o = p.bump()
+            let expr = p.optional_expr()?
+            let c = p.expect(RPAREN)?
+            let b = p.t.p7_brackets(o, expr, c)
+            p.t.p7_exit(k, .Some(b))
+        },
+        T_FUNCTION | T_FN => p.inline_function()?,
+        T_ISSET => {
+            let k = p.bump()
+            let o = p.expect(LPAREN)?
+            let first = p.expr()?
+            let vars = p.t.p7_sep_one(first)
+            while p.id == COMMA {
+                let sep = p.bump()
+                if p.id == RPAREN {
+                    vars.seps = p.t.p7_lpush(vars.seps, sep)
+                    break
+                }
+                let expr = p.expr()?
+                p.t.p7_sep_push(mut vars, sep, expr)
+            }
+            let c = p.expect(RPAREN)?
+            let n = p.t.node(.ExprIsset, p.t.p7_toks(k, c))
+            p.t.set_tok(n, .IssetTkn, k)
+            p.t.set_tok(n, .OpenParenthesisTkn, o)
+            p.t.p7_sep(n, .Vars, .SeparatorTkns, vars)
+            p.t.set_tok(n, .CloseParenthesisTkn, c)
+            n
+        },
+        T_EMPTY => p.paren_expr(.ExprEmpty, .EmptyTkn)?,
+        T_EVAL => p.paren_expr(.ExprEval, .EvalTkn)?,
+        _ => fail P7Fail {},
+    }
+}
+
+/// `new_expr`.
+priv fn P7Parser.new_expr(mut p: P7Parser) -> u32 fails { P7Fail } {
+    let k = p.bump()
+    if p.id == T_CLASS {
+        let class = p.anonymous_class()?
+        let n = p.t.node(.ExprNew, p.t.p7_tn(k, p.t.pos(class)))
+        p.t.set_tok(n, .NewTkn, k)
+        p.t.set_child(n, .Class, class)
+        return n
+    }
+    let class = p.class_name_reference()?
+    if p.id == LPAREN {
+        let args = p.argument_list()?
+        let n = p.t.node(.ExprNew, p.t.p7_tn(k, args.pos))
+        p.t.set_tok(n, .NewTkn, k)
+        p.t.set_child(n, .Class, class)
+        p.t.p7_args(n, args)
+        return n
+    }
+    let n = p.t.node(.ExprNew, p.t.p7_tn(k, p.t.pos(class)))
+    p.t.set_tok(n, .NewTkn, k)
+    p.t.set_child(n, .Class, class)
+    n
+}
+
+/// `encaps_list`: at least one variable, maybe after one string.
+priv fn P7Parser.encaps_list(mut p: P7Parser) -> u32 fails { P7Fail } {
+    let parts: Vec<u32> = []
+    if p.id == T_ENCAPSED_AND_WHITESPACE {
+        let tok = p.bump()
+        parts.push(p.t.p7_encapsed_part(tok))
+    }
+    parts.push(p.encaps_var()?)
+    loop {
+        if p.id == T_ENCAPSED_AND_WHITESPACE {
+            let tok = p.bump()
+            parts.push(p.t.p7_encapsed_part(tok))
+        } else if p.id == T_VARIABLE || p.id == T_DOLLAR_OPEN_CURLY_BRACES || p.id == T_CURLY_OPEN {
+            parts.push(p.encaps_var()?)
+        } else {
+            return p.t.p7_new_list(move parts)
+        }
+    }
+}
+
+/// `encaps_var`.
+priv fn P7Parser.encaps_var(mut p: P7Parser) -> u32 fails { P7Fail } {
+    if p.id == T_VARIABLE {
+        let v = p.bump()
+        if p.id == LBRACKET {
+            let o = p.bump()
+            let dim: u32 = 0
+            if p.id == T_STRING {
+                let tok = p.bump()
+                dim = p.t.p7_string(tok)
+            } else if p.id == T_NUM_STRING {
+                let tok = p.bump()
+                dim = p.t.p7_num_string(tok)
+            } else if p.id == T_VARIABLE {
+                let tok = p.bump()
+                dim = p.t.p7_var(tok)
+            } else if p.id == MINUS {
+                let m = p.bump()
+                let num = p.expect(T_NUM_STRING)?
+                dim = p.t.p7_negative_num_string(m, num)
+            } else {
+                fail P7Fail {}
+            }
+            let c = p.expect(RBRACKET)?
+            let var = p.t.p7_var(v)
+            let n = p.t.node(.ExprArrayDimFetch, p.t.p7_toks(v, c))
+            p.t.set_child(n, .Var, var)
+            p.t.set_tok(n, .OpenBracketTkn, o)
+            p.t.set_child(n, .Dim, dim)
+            p.t.set_tok(n, .CloseBracketTkn, c)
+            return n
+        }
+        if p.id == T_OBJECT_OPERATOR {
+            let arrow = p.bump()
+            let prop = p.expect(T_STRING)?
+            let var = p.t.p7_var(v)
+            let id = p.t.p7_ident(prop)
+            let n = p.t.node(.ExprPropertyFetch, p.t.p7_toks(v, prop))
+            p.t.set_child(n, .Var, var)
+            p.t.set_tok(n, .ObjectOperatorTkn, arrow)
+            p.t.set_child(n, .Prop, id)
+            return n
+        }
+        return p.t.p7_var(v)
+    }
+    if p.id == T_DOLLAR_OPEN_CURLY_BRACES {
+        let o = p.bump()
+        if p.id == T_STRING_VARNAME {
+            let nm = p.bump()
+            if p.id == LBRACKET {
+                let os = p.bump()
+                let dim = p.expr()?
+                let cs = p.expect(RBRACKET)?
+                let c = p.expect(RBRACE)?
+                let id = p.t.p7_ident(nm)
+                let n = p.t.node(.ScalarEncapsedStringVar, p.t.p7_toks(o, os))
+                p.t.set_tok(n, .DollarOpenCurlyBracketTkn, o)
+                p.t.set_child(n, .Name, id)
+                p.t.set_tok(n, .OpenSquareBracketTkn, os)
+                p.t.set_child(n, .Dim, dim)
+                p.t.set_tok(n, .CloseSquareBracketTkn, cs)
+                p.t.set_tok(n, .CloseCurlyBracketTkn, c)
+                return n
+            }
+            let c = p.expect(RBRACE)?
+            let id = p.t.p7_ident(nm)
+            let n = p.t.node(.ScalarEncapsedStringVar, p.t.p7_toks(o, c))
+            p.t.set_tok(n, .DollarOpenCurlyBracketTkn, o)
+            p.t.set_child(n, .Name, id)
+            p.t.set_tok(n, .CloseCurlyBracketTkn, c)
+            return n
+        }
+        let expr = p.expr()?
+        let c = p.expect(RBRACE)?
+        let n = p.t.node(.ScalarEncapsedStringVar, p.t.p7_toks(o, c))
+        p.t.set_tok(n, .DollarOpenCurlyBracketTkn, o)
+        p.t.set_child(n, .Name, expr)
+        p.t.set_tok(n, .CloseCurlyBracketTkn, c)
+        return n
+    }
+    if p.id == T_CURLY_OPEN {
+        let o = p.bump()
+        let v = p.variable()?
+        let c = p.expect(RBRACE)?
+        let n = p.t.node(.ScalarEncapsedStringBrackets, p.t.p7_toks(o, c))
+        p.t.set_tok(n, .OpenCurlyBracketTkn, o)
+        p.t.set_child(n, .Var, v)
+        p.t.set_tok(n, .CloseCurlyBracketTkn, c)
+        return n
+    }
+    fail P7Fail {}
+}
