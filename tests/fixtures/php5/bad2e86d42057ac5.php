@@ -1,0 +1,1 @@
+<? use const Foo as foo, \Bar as bar;

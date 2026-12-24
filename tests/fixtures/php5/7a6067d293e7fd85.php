@@ -1,0 +1,1 @@
+<? class foo{ final private function bar() {} protected function baz() {} }

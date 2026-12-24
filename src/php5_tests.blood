@@ -1,0 +1,15 @@
+// Port of php-parser-in-rust tests/parser.rs for the php5 grammar.
+namespace php_parser
+
+test "php5 unmatched closing brace is a syntax error" {
+    for source in ["<?php }", "<?php } }", "<?php { } }"] {
+        let r = parse(std.bytes.of_str(source), Version.new(5, 6))
+        assert !r.errors.is_empty()
+    }
+}
+
+test "php5 parses a valid file without errors" {
+    let r = parse(std.bytes.of_str("<?php class A { public function f($$a = array(1)) { return $$a[0]; } }"), Version.new(5, 6))
+    assert r.errors.is_empty()
+    assert r.root.is_some()
+}

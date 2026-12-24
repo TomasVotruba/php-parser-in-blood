@@ -1,0 +1,1 @@
+<? use function Foo as foo, \Bar as bar;

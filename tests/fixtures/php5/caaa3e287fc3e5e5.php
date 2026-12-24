@@ -1,0 +1,1 @@
+<? class Foo { use Bar, Baz { Bar::one insteadof Baz, Quux; Baz::one as two; } }

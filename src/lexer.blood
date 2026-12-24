@@ -278,17 +278,18 @@ priv fn keyword(data: [u8], s: u64, e: u64) -> i32 {
 }
 
 /// Cast token of `data[s..e]`, or 0.
-priv fn cast_id(data: [u8], s: u64, e: u64) -> i32 {
+priv fn cast_id(data: [u8], s: u64, e: u64, php8: bool) -> i32 {
     let n = e - s
     if n < 3 || n > 7 { return 0 }
     if kw(data, s, e, "array") { return T_ARRAY_CAST }
     if kw(data, s, e, "bool") || kw(data, s, e, "boolean") { return T_BOOL_CAST }
     if kw(data, s, e, "double") || kw(data, s, e, "float") { return T_DOUBLE_CAST }
+    if !php8 && kw(data, s, e, "real") { return T_DOUBLE_CAST }
     if kw(data, s, e, "int") || kw(data, s, e, "integer") { return T_INT_CAST }
     if kw(data, s, e, "object") { return T_OBJECT_CAST }
     if kw(data, s, e, "string") || kw(data, s, e, "binary") { return T_STRING_CAST }
     if kw(data, s, e, "unset") { return T_UNSET_CAST }
-    if kw(data, s, e, "void") { return T_VOID_CAST }
+    if php8 && kw(data, s, e, "void") { return T_VOID_CAST }
     0
 }
 
@@ -300,6 +301,8 @@ pub struct Lexer {
     priv skipped: Vec<Token>
     // flexible heredoc closing labels, PHP 7.3 and later
     priv flexible: bool
+    // the php8 scanner; the legacy one before PHP 8.0
+    priv php8: bool
     priv p: u64
     priv ts: u64
     priv te: u64
@@ -322,6 +325,7 @@ pub fn Lexer.new(t: Tree, version: Version) -> Lexer {
         errors: [],
         skipped: Vec.with_capacity<Token>(8),
         flexible: version.at_least(7, 3),
+        php8: true,
         p: 0,
         ts: 0,
         te: 0,
@@ -334,6 +338,13 @@ pub fn Lexer.new(t: Tree, version: Version) -> Lexer {
         label_end: 0,
         lines: Vec.with_capacity<u64>(t.src.len() / 24 + 128),
     }
+}
+
+/// The legacy lexer of the php5 and php7 parsers (Go `internal/scanner`).
+pub fn Lexer.legacy(t: Tree, version: Version) -> Lexer {
+    let l = Lexer.new(t, version)
+    l.php8 = false
+    l
 }
 
 /// Next token, pushed onto `t.tokens`; returns its index. Free-floating tokens collected
@@ -699,7 +710,7 @@ priv fn Lexer.lex_html(mut l: Lexer, data: [u8]) -> i32 {
             return l.emit(p0 + 3, T_ECHO)
         }
         let end = p0 + 2
-        if n - end == 3 && std.bytes.eq_ignore_ascii_case(data, end, n, "php") { end += 3 }
+        if l.php8 && n - end == 3 && std.bytes.eq_ignore_ascii_case(data, end, n, "php") { end += 3 }
         l.state = .Php
         l.cs = .Php
         return l.skip(end, T_OPEN_TAG)
@@ -742,7 +753,7 @@ priv fn Lexer.lex_php(mut l: Lexer, data: [u8]) -> i32 {
                 if c2 == '=' { return l.emit(p0 + 3, T_COALESCE_EQUAL) }
                 return l.emit(p0 + 2, T_COALESCE)
             }
-            if c1 == '-' && c2 == '>' {
+            if c1 == '-' && c2 == '>' && l.php8 {
                 l.state = .Property
                 return l.emit(p0 + 3, T_NULLSAFE_OBJECT_OPERATOR)
             }
@@ -764,7 +775,7 @@ priv fn Lexer.lex_php(mut l: Lexer, data: [u8]) -> i32 {
             l.emit_char(data, p0 + 1)
         }
         '\\' => {
-            if is_name_first(c1) {
+            if is_name_first(c1) && l.php8 {
                 let end = scan_name_tail(data, p0)
                 return l.emit(end, T_NAME_FULLY_QUALIFIED)
             }
@@ -778,6 +789,7 @@ priv fn Lexer.lex_php(mut l: Lexer, data: [u8]) -> i32 {
             l.emit_char(data, p0 + 1)
         }
         '#' => {
+            if !l.php8 { return l.line_comment(data, p0 + 1) }
             if c1 == '[' { return l.emit(p0 + 2, T_ATTRIBUTE) }
             if p0 + 1 >= data.len() { return l.skip(p0 + 1, T_COMMENT) }
             l.line_comment(data, p0 + 2)
@@ -847,7 +859,7 @@ priv fn Lexer.lex_php(mut l: Lexer, data: [u8]) -> i32 {
         '|' => {
             if c1 == '|' { return l.emit(p0 + 2, T_BOOLEAN_OR) }
             if c1 == '=' { return l.emit(p0 + 2, T_OR_EQUAL) }
-            if c1 == '>' { return l.emit(p0 + 2, T_PIPE) }
+            if c1 == '>' && l.php8 { return l.emit(p0 + 2, T_PIPE) }
             l.emit_char(data, p0 + 1)
         }
         '+' => {
@@ -877,7 +889,7 @@ priv fn Lexer.lex_php(mut l: Lexer, data: [u8]) -> i32 {
             l.emit_char(data, p0 + 1)
         }
         '(' => {
-            let (end, id) = scan_cast(data, p0)
+            let (end, id) = scan_cast(data, p0, l.php8)
             if id != 0 { return l.emit(end, id) }
             l.emit_char(data, p0 + 1)
         }
@@ -931,15 +943,16 @@ priv fn Lexer.lex_binary_string(mut l: Lexer, data: [u8], p0: u64, c1: u8) -> i3
 
 priv fn Lexer.lex_identifier(mut l: Lexer, data: [u8], p0: u64) -> i32 {
     let end = scan_varname(data, p0)
-    let name_end = scan_name_tail(data, end)
+    let name_end = if l.php8 { scan_name_tail(data, end) } else { end }
     if name_end > end {
         let id = if kw(data, p0, end, "namespace") { T_NAME_RELATIVE } else { T_NAME_QUALIFIED }
         return l.emit(name_end, id)
     }
     let id = keyword(data, p0, end)
     if id == 0 { return l.emit(end, T_STRING) }
+    if !l.php8 && (id == T_READONLY || id == T_MATCH) { return l.emit(end, T_STRING) }
     if id == T_PRIVATE || id == T_PUBLIC || id == T_PROTECTED {
-        if starts_ci(data, end, "(set)") {
+        if l.php8 && starts_ci(data, end, "(set)") {
             let set_id = if id == T_PRIVATE { T_PRIVATE_SET } else if id == T_PUBLIC { T_PUBLIC_SET } else { T_PROTECTED_SET }
             return l.emit(end + 5, set_id)
         }
@@ -966,7 +979,7 @@ priv fn Lexer.lex_number(mut l: Lexer, data: [u8], p0: u64) -> i32 {
         } else if c1 == 'b' {
             cls = D_BIN
             base = 2
-        } else if c1 == 'o' || c1 == 'O' {
+        } else if (c1 == 'o' || c1 == 'O') && l.php8 {
             cls = D_OCT
             base = 8
         }
@@ -1008,13 +1021,13 @@ priv fn Lexer.emit_int(mut l: Lexer, data: [u8], digits_start: u64, end: u64, ba
 }
 
 /// `(` whitespace* type whitespace* `)`: its end and token, token 0 when it does not match.
-priv fn scan_cast(data: [u8], p0: u64) -> (u64, i32) {
+priv fn scan_cast(data: [u8], p0: u64, php8: bool) -> (u64, i32) {
     let n = data.len()
     let i = p0 + 1
     while i < n && is_ws(data[i]) { i += 1 }
     let word_start = i
     while i < n && is_alpha(data[i]) { i += 1 }
-    let id = cast_id(data, word_start, i)
+    let id = cast_id(data, word_start, i, php8)
     if id == 0 { return (0, 0) }
     while i < n && is_ws(data[i]) { i += 1 }
     if at_is(data, i, ')') { return (i + 1, id) }
@@ -1211,7 +1224,7 @@ priv fn Lexer.lex_property(mut l: Lexer, data: [u8]) -> i32 {
         return l.skip(end, T_WHITESPACE)
     }
     if c == '-' && at_is(data, p0 + 1, '>') { return l.emit(p0 + 2, T_OBJECT_OPERATOR) }
-    if c == '?' && at_is(data, p0 + 1, '-') && at_is(data, p0 + 2, '>') {
+    if c == '?' && at_is(data, p0 + 1, '-') && at_is(data, p0 + 2, '>') && l.php8 {
         return l.emit(p0 + 3, T_NULLSAFE_OBJECT_OPERATOR)
     }
     if is_name_first(c) {
@@ -1359,7 +1372,7 @@ priv fn Lexer.lex_string_var(mut l: Lexer, data: [u8]) -> i32 {
     if c == '-' && at_is(data, p0 + 1, '>') && is_name_first(at(data, p0 + 2)) {
         return l.emit(p0 + 2, T_OBJECT_OPERATOR)
     }
-    if c == '?' && at_is(data, p0 + 1, '-') && at_is(data, p0 + 2, '>') && is_name_first(at(data, p0 + 3)) {
+    if c == '?' && at_is(data, p0 + 1, '-') && at_is(data, p0 + 2, '>') && is_name_first(at(data, p0 + 3)) && l.php8 {
         return l.emit(p0 + 3, T_NULLSAFE_OBJECT_OPERATOR)
     }
     if is_name_first(c) {
@@ -1436,6 +1449,7 @@ priv fn Lexer.lex_halt(mut l: Lexer, data: [u8], target: u8, next: LexState) -> 
         let end = l.scan_whitespace(data, p0)
         return l.skip(end, T_WHITESPACE)
     }
+    if c == '#' && !l.php8 { return l.line_comment(data, p0 + 1) }
     if has_c1 {
         if c == '/' && c1 == '/' { return l.line_comment(data, p0 + 2) }
         if c == '#' && c1 != '[' { return l.line_comment(data, p0 + 2) }

@@ -50,16 +50,16 @@ priv fn td_token(mut out: std.bytes.Bytes, t: Tree, tok: Token, indent: u64) {
     }
 }
 
-/// Lexes `src` as php8 and appends every token, then every lexer error, to `out`.
+/// Lexes `src` (as php8 from PHP 8.0, else legacy) and appends every token, then every lexer error, to `out`.
 pub fn tokdump(mut out: std.bytes.Bytes, path: str, move src: Vec<u8>, version_text: str, version: Version) {
-    out.push_str("== php8 ")
+    out.push_str(if version.at_least(8, 0) { "== php8 " } else { "== legacy " })
     out.push_str(version_text)
     out.push_byte(' ')
     out.push_str(path)
     out.push_byte('\n')
     let limit = 2 * src.len() + 100
     let t = Tree.new(move src)
-    let l = Lexer.new(t, version)
+    let l = if version.at_least(8, 0) { Lexer.new(t, version) } else { Lexer.legacy(t, version) }
     let done = for _ in 0..limit + 1 {
         let i = l.lex(mut t)
         let tok = t.tokens[i.to_u64()]

@@ -1,0 +1,196 @@
+// `static_scalar`: constant expressions of defaults, constants and properties.
+// Port of php-parser-in-rust `src/php5/scalar.rs`.
+namespace php_parser
+
+pub fn P5.static_scalar(mut p: P5) -> u32 fails { P5Err } { p.static_bp(0)? }
+
+priv fn P5.static_bp(mut p: P5, min: u8) -> u32 fails { P5Err } {
+    let lhs = p.static_unary()?
+    loop {
+        if p.cur == LBRACKET {
+            let open = p.bump()
+            let dim = p.static_bp(0)?
+            let close = p.expect(RBRACKET)?
+            let n = p.t.node(.ExprArrayDimFetch, join(p.np(lhs), p.tp(close)))
+            p.t.set_child(n, .Var, lhs)
+            p.t.set_tok(n, .OpenBracketTkn, open)
+            p.t.set_child(n, .Dim, dim)
+            p.t.set_tok(n, .CloseBracketTkn, close)
+            lhs = n
+            continue
+        }
+        let op = p5_binary_op(p.cur)
+        if op.prec == 0 || op.prec < min { return lhs }
+        let prec = op.prec
+        match op.assoc {
+            .Ternary => {
+                let question = p.bump()
+                if p.cur == COLON {
+                    let colon = p.bump()
+                    let if_false = p.static_bp(10)?
+                    lhs = p.ex_ternary(lhs, question, .None, colon, if_false)
+                } else {
+                    let if_true = p.static_bp(0)?
+                    let colon = p.expect(COLON)?
+                    let if_false = p.static_bp(10)?
+                    lhs = p.ex_ternary(lhs, question, .Some(if_true), colon, if_false)
+                }
+            },
+            .InstanceOf => return lhs,
+            .Left => {
+                let o = p.bump()
+                let right = p.static_bp(prec + 1)?
+                lhs = p.binary(lhs, o, right)
+            },
+            .Right => {
+                let o = p.bump()
+                let right = p.static_bp(prec)?
+                lhs = p.binary(lhs, o, right)
+            },
+            .Chain => {
+                let o = p.bump()
+                let right = p.static_bp(prec + 1)?
+                lhs = p.binary(lhs, o, right)
+                if p5_binary_op(p.cur).prec == prec { fail p.error() }
+            },
+        }
+    }
+}
+
+/// The current prefix operator and its static operand bound at `prec`.
+priv fn P5.static_prefix(mut p: P5, kind: Kind, field: Field, prec: u8) -> u32 fails { P5Err } {
+    let tkn = p.bump()
+    let expr = p.static_bp(prec)?
+    p.ex_prefix(kind, field, tkn, expr)
+}
+
+/// `array(...)` or `[...]` of static pairs; `array` absent for the short form.
+priv fn P5.static_array(mut p: P5, array: Option<u32>, open: u32, end: i32) -> u32 fails { P5Err } {
+    let items = p.static_array_pair_list(end)?
+    let close = p.expect(end)?
+    let start = if array is .Some(a) { p.tp(a) } else { p.tp(open) }
+    let n = p.t.node(.ExprArray, join(start, p.tp(close)))
+    p.t.set_tok_opt(n, .ArrayTkn, array)
+    p.t.set_tok(n, .OpenBracketTkn, open)
+    p.t.set_list(n, .Items, move items.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move items.seps)
+    p.t.set_tok(n, .CloseBracketTkn, close)
+    n
+}
+
+priv fn P5.static_unary(mut p: P5) -> u32 fails { P5Err } {
+    match p.cur {
+        BANG => p.static_prefix(.ExprBooleanNot, .ExclamationTkn, 20)?,
+        TILDE => p.static_prefix(.ExprBitwiseNot, .TildaTkn, 22)?,
+        // Unlike in expressions, these take the precedence of '+'.
+        PLUS => p.static_prefix(.ExprUnaryPlus, .PlusTkn, 19)?,
+        MINUS => p.static_prefix(.ExprUnaryMinus, .MinusTkn, 19)?,
+        LPAREN => {
+            let open = p.bump()
+            let expr = p.static_bp(0)?
+            let close = p.expect(RPAREN)?
+            let n = p.t.node(.ExprBrackets, join(p.tp(open), p.tp(close)))
+            p.t.set_tok(n, .OpenParenthesisTkn, open)
+            p.t.set_child(n, .Expr, expr)
+            p.t.set_tok(n, .CloseParenthesisTkn, close)
+            n
+        },
+        T_CONSTANT_ENCAPSED_STRING => {
+            let tkn = p.bump()
+            p.scalar_string(tkn)
+        },
+        T_LNUMBER | T_DNUMBER | T_LINE | T_FILE | T_DIR | T_TRAIT_C | T_METHOD_C | T_FUNC_C
+            | T_NS_C | T_CLASS_C => {
+            let tkn = p.bump()
+            p.common_scalar(tkn)
+        },
+        T_START_HEREDOC => p.heredoc(false)?,
+        T_STRING => {
+            let first = p.bump()
+            let parts = p.namespace_name(first)?
+            let name = p.plain_name(move parts)
+            p.static_name(name)?
+        },
+        T_NAMESPACE => {
+            let ns = p.bump()
+            let sep = p.expect(T_NS_SEPARATOR)?
+            let first = p.expect(T_STRING)?
+            let parts = p.namespace_name(first)?
+            let name = p.name_relative(ns, sep, move parts)
+            p.static_name(name)?
+        },
+        T_NS_SEPARATOR => {
+            let sep = p.bump()
+            let first = p.expect(T_STRING)?
+            let parts = p.namespace_name(first)?
+            let name = p.name_fully_qualified(sep, move parts)
+            p.static_name(name)?
+        },
+        T_STATIC => {
+            let tkn = p.bump()
+            let class = p.ident(tkn)
+            if p.cur != T_PAAMAYIM_NEKUDOTAYIM { fail p.error() }
+            p.static_class_constant(class)?
+        },
+        T_ARRAY => {
+            let array = p.bump()
+            let open = p.expect(LPAREN)?
+            p.static_array(.Some(array), open, RPAREN)?
+        },
+        LBRACKET => {
+            let open = p.bump()
+            p.static_array(.None, open, RBRACKET)?
+        },
+        _ => fail p.error(),
+    }
+}
+
+/// A constant, or a class constant when `::` follows the name.
+priv fn P5.static_name(mut p: P5, name: u32) -> u32 fails { P5Err } {
+    if p.cur == T_PAAMAYIM_NEKUDOTAYIM { return p.static_class_constant(name)? }
+    let n = p.t.node(.ExprConstFetch, p.np(name))
+    p.t.set_child(n, .Const, name)
+    n
+}
+
+priv fn P5.static_class_constant(mut p: P5, class: u32) -> u32 fails { P5Err } {
+    let double_colon = p.bump()
+    if p.cur != T_STRING && p.cur != T_CLASS { fail p.error() }
+    let name = p.bump()
+    let n = p.t.node(.ExprClassConstFetch, join(p.np(class), p.tp(name)))
+    p.t.set_child(n, .Class, class)
+    p.t.set_tok(n, .DoubleColonTkn, double_colon)
+    let id = p.ident(name)
+    p.t.set_child(n, .Const, id)
+    n
+}
+
+priv fn P5.static_array_pair_list(mut p: P5, end: i32) -> P5SepList fails { P5Err } {
+    if p.cur == end { return P5SepList {} }
+    let list = P5SepList.one(p.static_array_pair()?)
+    while p.eat(COMMA) is .Some(comma) {
+        if p.cur == end {
+            let empty = p.t.node(.ExprArrayItem, .None)
+            list.push(comma, empty)
+            break
+        }
+        let pair = p.static_array_pair()?
+        list.push(comma, pair)
+    }
+    list
+}
+
+priv fn P5.static_array_pair(mut p: P5) -> u32 fails { P5Err } {
+    let first = p.static_bp(0)?
+    let .Some(arrow) = p.eat(T_DOUBLE_ARROW) else {
+        let n = p.t.node(.ExprArrayItem, join(p.np(first), p.np(first)))
+        p.t.set_child(n, .Val, first)
+        return n
+    }
+    let val = p.static_bp(0)?
+    let n = p.t.node(.ExprArrayItem, join(p.np(first), p.np(val)))
+    p.t.set_child(n, .Key, first)
+    p.t.set_tok(n, .DoubleArrowTkn, arrow)
+    p.t.set_child(n, .Val, val)
+    n
+}

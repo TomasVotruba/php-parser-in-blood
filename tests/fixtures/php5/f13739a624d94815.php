@@ -1,0 +1,11 @@
+<?php
+	"test ${ foo }" ;
+	"test ${ foo . 'bar' }" ;
+	"test ${ foo [ ] }" ;
+	"test ${ foo [ 1 ] }" ;
+	"test ${ foo [ 'expr' . $bar ] }" ;
+	"test ${ $foo }" ;
+	"test ${ $foo -> bar }" ;
+	"test ${ $foo -> bar ( ) }" ;
+	"test ${ $a . '' }" ;
+	

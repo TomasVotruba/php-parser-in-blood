@@ -24,6 +24,7 @@ jobs:
             - run: blood check
             - run: blood test
             - run: tests/fixtures.sh php8
+            - run: tests/fixtures.sh php5
 
     # parse the Laravel corpus with the Blood and the Go parser and require identical dumps
     go_parity:
@@ -50,3 +51,4 @@ jobs:
 
             - run: tools/diff-corpus.sh 8.4 laravel
             - run: tools/diff-corpus.sh 8.0 laravel
+            - run: tools/diff-corpus.sh 5.6 laravel

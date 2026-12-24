@@ -1,0 +1,1521 @@
+// Statements, declarations and class members of the php5 grammar.
+// Port of php-parser-in-rust `src/php5/stmt.rs`.
+namespace php_parser
+
+/// `inner_list`/`list_into` end: `elseif`, `else` or `endif`.
+pub const P5_END_ALT_IF: i32 = -100
+/// `inner_list`/`list_into` end: `case`, `default`, `}` or `endswitch`.
+pub const P5_END_CASE: i32 = -101
+
+priv fn p5_is_alt_if_end(id: i32) -> bool { id == T_ELSEIF || id == T_ELSE || id == T_ENDIF }
+
+priv fn p5_is_case_end(id: i32) -> bool { id == T_CASE || id == T_DEFAULT || id == RBRACE || id == T_ENDSWITCH }
+
+priv fn p5_is_member_modifier(id: i32) -> bool {
+    match id {
+        T_PUBLIC | T_PROTECTED | T_PRIVATE | T_STATIC | T_ABSTRACT | T_FINAL => true,
+        _ => false,
+    }
+}
+
+/// `foreach_variable`: a variable, by reference when `amp` is set.
+@derive(Copy)
+priv struct P5ForeachVar {
+    amp: Option<u32>
+    var: u32
+}
+
+/// The `else`/`elseif` parts after an alternative `if` body.
+priv struct P5AltIfTail {
+    else_ifs: Vec<u32> = []
+    else_node: Option<u32> = .None
+    endif: u32 = 0
+    semi: u32 = 0
+}
+
+/// `trait_method_reference`.
+@derive(Copy)
+priv struct P5MethodRef {
+    pos: Option<Pos>
+    trait_name: Option<u32>
+    double_colon: Option<u32>
+    method: u32
+}
+
+/// Whether the current token ends a list with end code `end`.
+priv fn P5.at_end(p: P5, end: i32) -> bool {
+    if end == P5_END_ALT_IF { return p5_is_alt_if_end(p.cur) }
+    if end == P5_END_CASE { return p5_is_case_end(p.cur) }
+    p.cur == end
+}
+
+pub fn P5.parse_root(mut p: P5) -> u32 fails { P5Err } {
+    p.depth += 1
+    let depth = p.depth
+    let stmts: Vec<u32> = []
+    p.top_list_into(mut stmts, depth, EOF)?
+    p.depth -= 1
+    // the end token carries no value: store a modified copy
+    let end = p.t.tok(p.tok)
+    end.has_value = false
+    let end_tkn = p.t.add_token(end)
+    let n = p.t.node(.Root, join(p.first_pos(stmts), p.last_pos(stmts)))
+    p.t.set_children(n, .Stmts, move stmts)
+    p.t.set_tok(n, .EndTkn, end_tkn)
+    n
+}
+
+priv fn P5.top_list_into(mut p: P5, mut stmts: Vec<u32>, depth: u32, end: i32) fails { P5Err } {
+    loop {
+        if p.cur == end { return }
+        let ok = try {
+            let n = p.top_statement()?
+            stmts.push(n)
+            true
+        } catch { P5Err { .. } => false }
+        if !ok && !p.recover(depth) { fail P5Err {} }
+    }
+}
+
+/// Statements of an `inner_statement_list` until `end` matches.
+pub fn P5.list_into(mut p: P5, mut stmts: Vec<u32>, depth: u32, end: i32) fails { P5Err } {
+    loop {
+        if p.at_end(end) { return }
+        let ok = try {
+            let n = p.inner_statement()?
+            stmts.push(n)
+            true
+        } catch { P5Err { .. } => false }
+        if !ok && !p.recover(depth) { fail P5Err {} }
+    }
+}
+
+/// An `inner_statement_list` whose rule is reduced right after it ends.
+pub fn P5.inner_list(mut p: P5, end: i32) -> Vec<u32> fails { P5Err } {
+    p.depth += 1
+    let depth = p.depth
+    let stmts: Vec<u32> = []
+    let ok = try {
+        p.list_into(mut stmts, depth, end)?
+        true
+    } catch { P5Err { .. } => false }
+    p.depth -= 1
+    if !ok { fail P5Err {} }
+    stmts
+}
+
+/// `'{' inner_statement_list '}'`.
+pub fn P5.block(mut p: P5) -> (u32, Vec<u32>, u32) fails { P5Err } {
+    let open = p.expect(LBRACE)?
+    let stmts = p.inner_list(RBRACE)?
+    let close = p.expect(RBRACE)?
+    (open, stmts, close)
+}
+
+/// `Name` node of `namespace_name` parts.
+priv fn P5.stmt_name(mut p: P5, move name: P5SepList) -> u32 {
+    let n = p.t.node(.Name, join(p.first_pos(name.items), p.last_pos(name.items)))
+    p.t.set_list(n, .Parts, move name.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move name.seps)
+    n
+}
+
+priv fn P5.top_statement(mut p: P5) -> u32 fails { P5Err } {
+    match p.cur {
+        T_NAMESPACE => {
+            let ns = p.bump()
+            match p.cur {
+                T_STRING => {
+                    let first = p.bump()
+                    let name = p.namespace_name(first)?
+                    let name_node = p.stmt_name(move name)
+                    if p.cur == LBRACE {
+                        let open = p.bump()
+                        let stmts = p.namespace_body()?
+                        let close = p.expect(RBRACE)?
+                        let n = p.t.node(.StmtNamespace, join(p.tp(ns), p.tp(close)))
+                        p.t.set_tok(n, .NsTkn, ns)
+                        p.t.set_child(n, .Name, name_node)
+                        p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+                        p.t.set_children(n, .Stmts, move stmts)
+                        p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+                        n
+                    } else {
+                        let semi = p.expect(SEMI)?
+                        let n = p.t.node(.StmtNamespace, join(p.tp(ns), p.tp(semi)))
+                        p.t.set_tok(n, .NsTkn, ns)
+                        p.t.set_child(n, .Name, name_node)
+                        p.t.set_tok(n, .SemiColonTkn, semi)
+                        n
+                    }
+                },
+                LBRACE => {
+                    let open = p.bump()
+                    let stmts = p.namespace_body()?
+                    let close = p.expect(RBRACE)?
+                    let n = p.t.node(.StmtNamespace, join(p.tp(ns), p.tp(close)))
+                    p.t.set_tok(n, .NsTkn, ns)
+                    p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+                    p.t.set_children(n, .Stmts, move stmts)
+                    p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+                    n
+                },
+                _ => {
+                    let operand = p.primary_from_namespace(ns)?
+                    p.expr_statement_from(operand)?
+                },
+            }
+        },
+        T_USE => p.use_statement()?,
+        T_CONST => {
+            let n = p.const_list()?
+            let semi = p.expect(SEMI)?
+            p.t.set_pos(n, join(p.np(n), p.tp(semi)))
+            p.t.set_tok(n, .SemiColonTkn, semi)
+            n
+        },
+        _ => p.inner_statement()?,
+    }
+}
+
+priv fn P5.namespace_body(mut p: P5) -> Vec<u32> fails { P5Err } {
+    p.depth += 1
+    let depth = p.depth
+    let stmts: Vec<u32> = []
+    let ok = try {
+        p.top_list_into(mut stmts, depth, RBRACE)?
+        true
+    } catch { P5Err { .. } => false }
+    p.depth -= 1
+    if !ok { fail P5Err {} }
+    stmts
+}
+
+/// `T_CONST constant (',' constant)*`; the caller adds the `;`.
+priv fn P5.const_list(mut p: P5) -> u32 fails { P5Err } {
+    let const_tkn = p.bump()
+    let first = p.constant()?
+    let consts: Vec<u32> = [first]
+    let seps: Vec<u32> = []
+    while p.cur == COMMA {
+        seps.push(p.bump())
+        consts.push(p.constant()?)
+    }
+    let n = p.t.node(.StmtConstList, join(p.tp(const_tkn), p.last_pos(consts)))
+    p.t.set_tok(n, .ConstTkn, const_tkn)
+    p.t.set_children(n, .Consts, move consts)
+    p.t.set_tok_list(n, .SeparatorTkns, move seps)
+    n
+}
+
+/// `T_STRING '=' static_scalar`.
+priv fn P5.constant(mut p: P5) -> u32 fails { P5Err } {
+    let name = p.expect(T_STRING)?
+    let equal = p.expect(EQ)?
+    let expr = p.static_scalar()?
+    let n = p.t.node(.StmtConstant, join(p.tp(name), p.np(expr)))
+    let id = p.ident(name)
+    p.t.set_child(n, .Name, id)
+    p.t.set_tok(n, .EqualTkn, equal)
+    p.t.set_child(n, .Expr, expr)
+    n
+}
+
+priv fn P5.use_statement(mut p: P5) -> u32 fails { P5Err } {
+    let use_tkn = p.bump()
+    let kind: Option<u32> = .None
+    if p.cur == T_FUNCTION || p.cur == T_CONST {
+        let tok = p.bump()
+        kind = .Some(p.ident(tok))
+    }
+    let uses = P5SepList.one(p.use_declaration()?)
+    while p.cur == COMMA {
+        let comma = p.bump()
+        let decl = p.use_declaration()?
+        uses.push(comma, decl)
+    }
+    let semi = p.expect(SEMI)?
+    let n = p.t.node(.StmtUseList, join(p.tp(use_tkn), p.tp(semi)))
+    p.t.set_tok(n, .UseTkn, use_tkn)
+    p.t.set_child_opt(n, .Type, kind)
+    p.t.set_list(n, .Uses, move uses.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move uses.seps)
+    p.t.set_tok(n, .SemiColonTkn, semi)
+    n
+}
+
+priv fn P5.use_declaration(mut p: P5) -> u32 fails { P5Err } {
+    let ns_sep = p.eat(T_NS_SEPARATOR)
+    let first = p.expect(T_STRING)?
+    let name = p.namespace_name(first)?
+    let name_pos = join(p.first_pos(name.items), p.last_pos(name.items))
+    let use_name = p.stmt_name(move name)
+    let as_tkn: Option<u32> = .None
+    let alias: Option<u32> = .None
+    if p.eat(T_AS) is .Some(x) {
+        as_tkn = .Some(x)
+        alias = .Some(p.expect(T_STRING)?)
+    }
+    let start = if ns_sep is .Some(sep) { p.tp(sep) } else { name_pos }
+    let end = if alias is .Some(a) { p.tp(a) } else { name_pos }
+    let n = p.t.node(.StmtUse, join(start, end))
+    p.t.set_tok_opt(n, .NsSeparatorTkn, ns_sep)
+    p.t.set_child(n, .Uses, use_name)
+    p.t.set_tok_opt(n, .AsTkn, as_tkn)
+    if alias is .Some(a) {
+        let id = p.ident(a)
+        p.t.set_child(n, .Alias, id)
+    }
+    n
+}
+
+/// `namespace_name` after its first `T_STRING`.
+pub fn P5.namespace_name(mut p: P5, first: u32) -> P5SepList fails { P5Err } {
+    let list = P5SepList.one(p.name_part(first))
+    while p.cur == T_NS_SEPARATOR {
+        let sep = p.bump()
+        let part = p.expect(T_STRING)?
+        let x = p.name_part(part)
+        list.push(sep, x)
+    }
+    list
+}
+
+pub fn P5.inner_statement(mut p: P5) -> u32 fails { P5Err } {
+    match p.cur {
+        T_HALT_COMPILER => {
+            let halt = p.bump()
+            let open = p.expect(LPAREN)?
+            let close = p.expect(RPAREN)?
+            let semi = p.expect(SEMI)?
+            let n = p.t.node(.StmtHaltCompiler, join(p.tp(halt), p.tp(semi)))
+            p.t.set_tok(n, .HaltCompilerTkn, halt)
+            p.t.set_tok(n, .OpenParenthesisTkn, open)
+            p.t.set_tok(n, .CloseParenthesisTkn, close)
+            p.t.set_tok(n, .SemiColonTkn, semi)
+            n
+        },
+        T_FUNCTION => {
+            let function = p.bump()
+            let amp = p.eat(AMP)
+            if p.cur == T_STRING {
+                p.function_declaration(function, amp)?
+            } else {
+                let closure = p.closure(.None, function, amp)?
+                p.expr_statement_from(P5Operand { node: closure, is_var: false })?
+            }
+        },
+        T_CLASS | T_ABSTRACT | T_FINAL | T_TRAIT | T_INTERFACE => p.class_declaration()?,
+        _ => p.statement()?,
+    }
+}
+
+priv fn P5.function_declaration(mut p: P5, function: u32, amp: Option<u32>) -> u32 fails { P5Err } {
+    let name = p.bump()
+    let open = p.expect(LPAREN)?
+    let params = p.parameter_list()?
+    let close = p.expect(RPAREN)?
+    let (open_curly, stmts, close_curly) = p.block()?
+    let n = p.t.node(.StmtFunction, join(p.tp(function), p.tp(close_curly)))
+    p.t.set_tok(n, .FunctionTkn, function)
+    p.t.set_tok_opt(n, .AmpersandTkn, amp)
+    let id = p.ident(name)
+    p.t.set_child(n, .Name, id)
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_list(n, .Params, move params.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move params.seps)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    p.t.set_tok(n, .OpenCurlyBracketTkn, open_curly)
+    p.t.set_children(n, .Stmts, move stmts)
+    p.t.set_tok(n, .CloseCurlyBracketTkn, close_curly)
+    n
+}
+
+/// `kw [expr] ';'` of break, continue and return.
+priv fn P5.keyword_expr_statement(mut p: P5, kind: Kind, field: Field) -> u32 fails { P5Err } {
+    let tkn = p.bump()
+    let (expr, semi) = p.optional_expr_semi()?
+    let n = p.t.node(kind, join(p.tp(tkn), p.tp(semi)))
+    p.t.set_tok(n, field, tkn)
+    p.t.set_child_opt(n, .Expr, expr)
+    p.t.set_tok(n, .SemiColonTkn, semi)
+    n
+}
+
+/// `kw item (',' item)* ';'` of global, static and echo; `item` 0 global var, 1 static var, 2 expr.
+priv fn P5.list_statement(mut p: P5, tkn: u32, kind: Kind, field: Field, list_field: Field, item: u8) -> u32 fails { P5Err } {
+    let first = p.list_statement_item(item)?
+    let vars = P5SepList.one(first)
+    while p.cur == COMMA {
+        let comma = p.bump()
+        let x = p.list_statement_item(item)?
+        vars.push(comma, x)
+    }
+    let semi = p.expect(SEMI)?
+    let n = p.t.node(kind, join(p.tp(tkn), p.tp(semi)))
+    p.t.set_tok(n, field, tkn)
+    p.t.set_list(n, list_field, move vars.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move vars.seps)
+    p.t.set_tok(n, .SemiColonTkn, semi)
+    n
+}
+
+priv fn P5.list_statement_item(mut p: P5, item: u8) -> u32 fails { P5Err } {
+    if item == 0 { return p.global_var()? }
+    if item == 1 { return p.static_var()? }
+    p.expr()?
+}
+
+/// The `statement` nonterminal.
+pub fn P5.statement(mut p: P5) -> u32 fails { P5Err } {
+    match p.cur {
+        LBRACE => {
+            let (open, stmts, close) = p.block()?
+            let n = p.t.node(.StmtStmtList, join(p.tp(open), p.tp(close)))
+            p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+            p.t.set_children(n, .Stmts, move stmts)
+            p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+            n
+        },
+        T_IF => p.if_statement()?,
+        T_WHILE => p.while_statement()?,
+        T_DO => {
+            let do_tkn = p.bump()
+            let stmt = p.statement()?
+            let while_tkn = p.expect(T_WHILE)?
+            let (open, cond, close) = p.parenthesis_expr()?
+            let semi = p.expect(SEMI)?
+            let n = p.t.node(.StmtDo, join(p.tp(do_tkn), p.tp(semi)))
+            p.t.set_tok(n, .DoTkn, do_tkn)
+            p.t.set_child(n, .Stmt, stmt)
+            p.t.set_tok(n, .WhileTkn, while_tkn)
+            p.t.set_tok(n, .OpenParenthesisTkn, open)
+            p.t.set_child(n, .Cond, cond)
+            p.t.set_tok(n, .CloseParenthesisTkn, close)
+            p.t.set_tok(n, .SemiColonTkn, semi)
+            n
+        },
+        T_FOR => p.for_statement()?,
+        T_SWITCH => p.switch_statement()?,
+        T_BREAK => p.keyword_expr_statement(.StmtBreak, .BreakTkn)?,
+        T_CONTINUE => p.keyword_expr_statement(.StmtContinue, .ContinueTkn)?,
+        T_RETURN => p.keyword_expr_statement(.StmtReturn, .ReturnTkn)?,
+        T_YIELD => {
+            let yield_tkn = p.bump()
+            if p.starts_expr() {
+                let expr = p.yield_expr(yield_tkn)?
+                let semi = p.expect(SEMI)?
+                let n = p.t.node(.StmtExpression, join(p.np(expr), p.tp(semi)))
+                p.t.set_child(n, .Expr, expr)
+                p.t.set_tok(n, .SemiColonTkn, semi)
+                n
+            } else {
+                let expr = p.bare_yield(yield_tkn)
+                p.expr_statement_from(P5Operand { node: expr, is_var: false })?
+            }
+        },
+        T_GLOBAL => {
+            let tkn = p.bump()
+            p.list_statement(tkn, .StmtGlobal, .GlobalTkn, .Vars, 0)?
+        },
+        T_STATIC => {
+            let static_tkn = p.bump()
+            if p.cur != T_VARIABLE {
+                let operand = p.primary_from_static(static_tkn)?
+                return p.expr_statement_from(operand)?
+            }
+            p.list_statement(static_tkn, .StmtStatic, .StaticTkn, .Vars, 1)?
+        },
+        T_ECHO => {
+            let tkn = p.bump()
+            p.list_statement(tkn, .StmtEcho, .EchoTkn, .Exprs, 2)?
+        },
+        T_INLINE_HTML => {
+            let tkn = p.bump()
+            let n = p.t.node(.StmtInlineHtml, join(p.tp(tkn), p.tp(tkn)))
+            p.t.set_value(n, .Value, tkn)
+            p.t.set_tok(n, .InlineHtmlTkn, tkn)
+            n
+        },
+        T_UNSET => {
+            let tkn = p.bump()
+            let open = p.expect(LPAREN)?
+            let vars = P5SepList.one(p.variable()?)
+            while p.cur == COMMA {
+                let comma = p.bump()
+                let var = p.variable()?
+                vars.push(comma, var)
+            }
+            let close = p.expect(RPAREN)?
+            let semi = p.expect(SEMI)?
+            let n = p.t.node(.StmtUnset, join(p.tp(tkn), p.tp(semi)))
+            p.t.set_tok(n, .UnsetTkn, tkn)
+            p.t.set_tok(n, .OpenParenthesisTkn, open)
+            p.t.set_list(n, .Vars, move vars.items)
+            p.t.set_tok_list(n, .SeparatorTkns, move vars.seps)
+            p.t.set_tok(n, .CloseParenthesisTkn, close)
+            p.t.set_tok(n, .SemiColonTkn, semi)
+            n
+        },
+        T_FOREACH => p.foreach_statement()?,
+        T_DECLARE => p.declare_statement()?,
+        SEMI => {
+            let semi = p.bump()
+            let n = p.t.node(.StmtNop, join(p.tp(semi), p.tp(semi)))
+            p.t.set_tok(n, .SemiColonTkn, semi)
+            n
+        },
+        T_TRY => p.try_statement()?,
+        T_THROW => {
+            let tkn = p.bump()
+            let expr = p.expr()?
+            let semi = p.expect(SEMI)?
+            let n = p.t.node(.StmtThrow, join(p.tp(tkn), p.tp(semi)))
+            p.t.set_tok(n, .ThrowTkn, tkn)
+            p.t.set_child(n, .Expr, expr)
+            p.t.set_tok(n, .SemiColonTkn, semi)
+            n
+        },
+        T_GOTO => {
+            let tkn = p.bump()
+            let label = p.expect(T_STRING)?
+            let semi = p.expect(SEMI)?
+            // Go positions the label at the goto keyword.
+            let id = p.t.node(.Identifier, join(p.tp(tkn), p.tp(tkn)))
+            p.t.set_value(id, .Value, label)
+            p.t.set_tok(id, .IdentifierTkn, label)
+            let n = p.t.node(.StmtGoto, join(p.tp(tkn), p.tp(semi)))
+            p.t.set_tok(n, .GotoTkn, tkn)
+            p.t.set_child(n, .Label, id)
+            p.t.set_tok(n, .SemiColonTkn, semi)
+            n
+        },
+        T_STRING => {
+            let name = p.bump()
+            if p.cur == COLON {
+                let colon = p.bump()
+                let n = p.t.node(.StmtLabel, join(p.tp(name), p.tp(colon)))
+                let id = p.ident(name)
+                p.t.set_child(n, .Name, id)
+                p.t.set_tok(n, .ColonTkn, colon)
+                return n
+            }
+            let operand = p.primary_from_name(.None, .None, name)?
+            p.expr_statement_from(operand)?
+        },
+        T_FUNCTION => {
+            let function = p.bump()
+            let amp = p.eat(AMP)
+            let closure = p.closure(.None, function, amp)?
+            p.expr_statement_from(P5Operand { node: closure, is_var: false })?
+        },
+        _ => {
+            let expr = p.expr()?
+            let semi = p.expect(SEMI)?
+            let n = p.t.node(.StmtExpression, join(p.np(expr), p.tp(semi)))
+            p.t.set_child(n, .Expr, expr)
+            p.t.set_tok(n, .SemiColonTkn, semi)
+            n
+        },
+    }
+}
+
+/// `expr ';'` whose expression starts with an already parsed operand.
+priv fn P5.expr_statement_from(mut p: P5, operand: P5Operand) -> u32 fails { P5Err } {
+    let lhs = p.finish_operand(operand)?
+    let expr = p.expr_loop(lhs, 0)?
+    let semi = p.expect(SEMI)?
+    let n = p.t.node(.StmtExpression, join(p.np(expr), p.tp(semi)))
+    p.t.set_child(n, .Expr, expr)
+    p.t.set_tok(n, .SemiColonTkn, semi)
+    n
+}
+
+priv fn P5.optional_expr_semi(mut p: P5) -> (Option<u32>, u32) fails { P5Err } {
+    if p.cur == SEMI {
+        let semi = p.bump()
+        return (.None, semi)
+    }
+    let expr = p.expr()?
+    let semi = p.expect(SEMI)?
+    (.Some(expr), semi)
+}
+
+priv fn P5.global_var(mut p: P5) -> u32 fails { P5Err } {
+    match p.cur {
+        T_VARIABLE => {
+            let tok = p.bump()
+            p.var_node(tok)
+        },
+        DOLLAR => {
+            let dollar = p.bump()
+            if p.cur == LBRACE {
+                let open = p.bump()
+                let expr = p.expr()?
+                let close = p.expect(RBRACE)?
+                let n = p.t.node(.ExprVariable, join(p.tp(dollar), p.tp(close)))
+                p.t.set_tok(n, .DollarTkn, dollar)
+                p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+                p.t.set_child(n, .Name, expr)
+                p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+                return n
+            }
+            let var = p.variable()?
+            let n = p.t.node(.ExprVariable, join(p.tp(dollar), p.np(var)))
+            p.t.set_tok(n, .DollarTkn, dollar)
+            p.t.set_child(n, .Name, var)
+            n
+        },
+        _ => fail p.error(),
+    }
+}
+
+priv fn P5.static_var(mut p: P5) -> u32 fails { P5Err } {
+    let tok = p.expect(T_VARIABLE)?
+    let var_pos = p.tp(tok)
+    let var = p.var_node(tok)
+    if p.eat(EQ) is .Some(equal) {
+        let expr = p.static_scalar()?
+        let n = p.t.node(.StmtStaticVar, join(var_pos, p.np(expr)))
+        p.t.set_child(n, .Var, var)
+        p.t.set_tok(n, .EqualTkn, equal)
+        p.t.set_child(n, .Expr, expr)
+        return n
+    }
+    let n = p.t.node(.StmtStaticVar, join(var_pos, var_pos))
+    p.t.set_child(n, .Var, var)
+    n
+}
+
+priv fn P5.if_statement(mut p: P5) -> u32 fails { P5Err } {
+    let if_tkn = p.bump()
+    let (open, cond, close) = p.parenthesis_expr()?
+    if p.cur == COLON { return p.alt_if(if_tkn, open, cond, close)? }
+    let stmt = p.statement()?
+    let else_ifs: Vec<u32> = []
+    while p.cur == T_ELSEIF {
+        let tkn = p.bump()
+        let (o, c, cl) = p.parenthesis_expr()?
+        let s = p.statement()?
+        let e = p.t.node(.StmtElseIf, join(p.tp(tkn), p.np(s)))
+        p.t.set_tok(e, .ElseIfTkn, tkn)
+        p.t.set_tok(e, .OpenParenthesisTkn, o)
+        p.t.set_child(e, .Cond, c)
+        p.t.set_tok(e, .CloseParenthesisTkn, cl)
+        p.t.set_child(e, .Stmt, s)
+        else_ifs.push(e)
+    }
+    let else_node: Option<u32> = .None
+    if p.eat(T_ELSE) is .Some(tkn) {
+        let s = p.statement()?
+        let e = p.t.node(.StmtElse, join(p.tp(tkn), p.np(s)))
+        p.t.set_tok(e, .ElseTkn, tkn)
+        p.t.set_child(e, .Stmt, s)
+        else_node = .Some(e)
+    }
+    let end = if else_node is .Some(e) { p.np(e) } else if !else_ifs.is_empty() { p.last_pos(else_ifs) } else { p.np(stmt) }
+    let n = p.t.node(.StmtIf, join(p.tp(if_tkn), end))
+    p.t.set_tok(n, .IfTkn, if_tkn)
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_child(n, .Cond, cond)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    p.t.set_child(n, .Stmt, stmt)
+    p.t.set_list(n, .ElseIf, move else_ifs)
+    p.t.set_child_opt(n, .Else, else_node)
+    n
+}
+
+priv fn P5.alt_if(mut p: P5, if_tkn: u32, open: u32, cond: u32, close: u32) -> u32 fails { P5Err } {
+    let colon = p.bump()
+    p.depth += 1
+    let depth = p.depth
+    let stmts: Vec<u32> = []
+    let tail = P5AltIfTail {}
+    // The list stays on the Go parser stack until the whole statement is
+    // reduced, so errors up to the final ';' resume it.
+    loop {
+        let listed = try {
+            p.list_into(mut stmts, depth, P5_END_ALT_IF)?
+            true
+        } catch { P5Err { .. } => false }
+        if !listed {
+            p.depth -= 1
+            fail P5Err {}
+        }
+        let got = try {
+            tail = p.alt_if_tail()?
+            true
+        } catch { P5Err { .. } => false }
+        if got { break }
+        if !p.recover(depth) {
+            p.depth -= 1
+            fail P5Err {}
+        }
+    }
+    p.depth -= 1
+    let stmt = p.stmt_list(move stmts)
+    let n = p.t.node(.StmtIf, join(p.tp(if_tkn), p.tp(tail.semi)))
+    p.t.set_tok(n, .IfTkn, if_tkn)
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_child(n, .Cond, cond)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    p.t.set_tok(n, .ColonTkn, colon)
+    p.t.set_child(n, .Stmt, stmt)
+    p.t.set_list(n, .ElseIf, move tail.else_ifs)
+    p.t.set_child_opt(n, .Else, tail.else_node)
+    p.t.set_tok(n, .EndIfTkn, tail.endif)
+    p.t.set_tok(n, .SemiColonTkn, tail.semi)
+    n
+}
+
+priv fn P5.alt_if_tail(mut p: P5) -> P5AltIfTail fails { P5Err } {
+    let else_ifs: Vec<u32> = []
+    while p.cur == T_ELSEIF {
+        let tkn = p.bump()
+        let (open, cond, close) = p.parenthesis_expr()?
+        let colon = p.expect(COLON)?
+        let stmts = p.inner_list(P5_END_ALT_IF)?
+        let position = join(p.tp(tkn), p.last_pos(stmts))
+        let list = p.stmt_list(move stmts)
+        let e = p.t.node(.StmtElseIf, position)
+        p.t.set_tok(e, .ElseIfTkn, tkn)
+        p.t.set_tok(e, .OpenParenthesisTkn, open)
+        p.t.set_child(e, .Cond, cond)
+        p.t.set_tok(e, .CloseParenthesisTkn, close)
+        p.t.set_tok(e, .ColonTkn, colon)
+        p.t.set_child(e, .Stmt, list)
+        else_ifs.push(e)
+    }
+    let else_node: Option<u32> = .None
+    if p.eat(T_ELSE) is .Some(tkn) {
+        let colon = p.expect(COLON)?
+        let stmts = p.inner_list(T_ENDIF)?
+        let position = join(p.tp(tkn), p.last_pos(stmts))
+        let list = p.stmt_list(move stmts)
+        let e = p.t.node(.StmtElse, position)
+        p.t.set_tok(e, .ElseTkn, tkn)
+        p.t.set_tok(e, .ColonTkn, colon)
+        p.t.set_child(e, .Stmt, list)
+        else_node = .Some(e)
+    }
+    let endif = p.expect(T_ENDIF)?
+    let semi = p.expect(SEMI)?
+    P5AltIfTail { else_ifs, else_node, endif, semi }
+}
+
+/// `':' inner_statement_list END ';'`; the list survives until the ';'.
+priv fn P5.alt_block(mut p: P5, end: i32) -> (u32, Vec<u32>, u32, u32) fails { P5Err } {
+    let colon = p.bump()
+    p.depth += 1
+    let depth = p.depth
+    let stmts: Vec<u32> = []
+    let end_tkn: u32 = 0
+    let semi: u32 = 0
+    let ok = false
+    loop {
+        let listed = try {
+            p.list_into(mut stmts, depth, end)?
+            true
+        } catch { P5Err { .. } => false }
+        if !listed { break }
+        end_tkn = p.bump()
+        let got = try {
+            semi = p.expect(SEMI)?
+            true
+        } catch { P5Err { .. } => false }
+        if got {
+            ok = true
+            break
+        }
+        if !p.recover(depth) { break }
+    }
+    p.depth -= 1
+    if !ok { fail P5Err {} }
+    (colon, stmts, end_tkn, semi)
+}
+
+/// The body of while, for, foreach and declare: an alternative block ending in
+/// `end` (setting `end_field`) or a statement. Returns the end position.
+priv fn P5.loop_body(mut p: P5, n: u32, end: i32, end_field: Field) -> Option<Pos> fails { P5Err } {
+    if p.cur == COLON {
+        let (colon, stmts, end_tkn, semi) = p.alt_block(end)?
+        let list = p.stmt_list(move stmts)
+        p.t.set_tok(n, .ColonTkn, colon)
+        p.t.set_child(n, .Stmt, list)
+        p.t.set_tok(n, end_field, end_tkn)
+        p.t.set_tok(n, .SemiColonTkn, semi)
+        return join(p.tp(colon), p.tp(semi))
+    }
+    let stmt = p.statement()?
+    p.t.set_child(n, .Stmt, stmt)
+    join(p.np(stmt), p.np(stmt))
+}
+
+priv fn P5.while_statement(mut p: P5) -> u32 fails { P5Err } {
+    let while_tkn = p.bump()
+    let (open, cond, close) = p.parenthesis_expr()?
+    let n = p.t.node(.StmtWhile, .None)
+    let end = p.loop_body(n, T_ENDWHILE, .EndWhileTkn)?
+    p.t.set_pos(n, join(p.tp(while_tkn), end))
+    p.t.set_tok(n, .WhileTkn, while_tkn)
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_child(n, .Cond, cond)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    n
+}
+
+priv fn P5.for_statement(mut p: P5) -> u32 fails { P5Err } {
+    let for_tkn = p.bump()
+    let open = p.expect(LPAREN)?
+    let init = p.for_expr(SEMI)?
+    let init_semi = p.expect(SEMI)?
+    let cond = p.for_expr(SEMI)?
+    let cond_semi = p.expect(SEMI)?
+    let step = p.for_expr(RPAREN)?
+    let close = p.expect(RPAREN)?
+    let n = p.t.node(.StmtFor, .None)
+    let end = p.loop_body(n, T_ENDFOR, .EndForTkn)?
+    p.t.set_pos(n, join(p.tp(for_tkn), end))
+    p.t.set_tok(n, .ForTkn, for_tkn)
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_list(n, .Init, move init.items)
+    p.t.set_tok_list(n, .InitSeparatorTkns, move init.seps)
+    p.t.set_tok(n, .InitSemiColonTkn, init_semi)
+    p.t.set_list(n, .Cond, move cond.items)
+    p.t.set_tok_list(n, .CondSeparatorTkns, move cond.seps)
+    p.t.set_tok(n, .CondSemiColonTkn, cond_semi)
+    p.t.set_list(n, .Loop, move step.items)
+    p.t.set_tok_list(n, .LoopSeparatorTkns, move step.seps)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    n
+}
+
+priv fn P5.for_expr(mut p: P5, end: i32) -> P5SepList fails { P5Err } {
+    if p.cur == end { return P5SepList {} }
+    let list = P5SepList.one(p.expr()?)
+    while p.cur == COMMA {
+        let comma = p.bump()
+        let expr = p.expr()?
+        list.push(comma, expr)
+    }
+    list
+}
+
+priv fn P5.switch_statement(mut p: P5) -> u32 fails { P5Err } {
+    let switch_tkn = p.bump()
+    let (open, cond, close) = p.parenthesis_expr()?
+    let n: u32 = 0
+    let end: Option<Pos> = .None
+    if p.cur == LBRACE {
+        let open_curly = p.bump()
+        let separator = p.eat(SEMI)
+        let cases = p.case_list()?
+        let close_curly = p.expect(RBRACE)?
+        n = p.t.node(.StmtSwitch, .None)
+        p.t.set_tok(n, .OpenCurlyBracketTkn, open_curly)
+        p.t.set_tok_opt(n, .CaseSeparatorTkn, separator)
+        p.t.set_list(n, .Cases, move cases)
+        p.t.set_tok(n, .CloseCurlyBracketTkn, close_curly)
+        end = p.tp(close_curly)
+    } else if p.cur == COLON {
+        let colon = p.bump()
+        let separator = p.eat(SEMI)
+        let cases = p.case_list()?
+        let end_tkn = p.expect(T_ENDSWITCH)?
+        let semi = p.expect(SEMI)?
+        n = p.t.node(.StmtSwitch, .None)
+        p.t.set_tok(n, .ColonTkn, colon)
+        p.t.set_tok_opt(n, .CaseSeparatorTkn, separator)
+        p.t.set_list(n, .Cases, move cases)
+        p.t.set_tok(n, .EndSwitchTkn, end_tkn)
+        p.t.set_tok(n, .SemiColonTkn, semi)
+        end = p.tp(semi)
+    } else {
+        fail p.error()
+    }
+    p.t.set_pos(n, join(p.tp(switch_tkn), end))
+    p.t.set_tok(n, .SwitchTkn, switch_tkn)
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_child(n, .Cond, cond)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    n
+}
+
+/// `case_list`; empty for Go's nil.
+priv fn P5.case_list(mut p: P5) -> Vec<u32> fails { P5Err } {
+    let cases: Vec<u32> = []
+    loop {
+        if p.cur == T_CASE {
+            let tkn = p.bump()
+            let cond = p.expr()?
+            let separator = p.case_separator()?
+            let stmts = p.inner_list(P5_END_CASE)?
+            let c = p.t.node(.StmtCase, join(p.tp(tkn), p.last_pos(stmts)))
+            p.t.set_tok(c, .CaseTkn, tkn)
+            p.t.set_child(c, .Cond, cond)
+            p.t.set_tok(c, .CaseSeparatorTkn, separator)
+            p.t.set_children(c, .Stmts, move stmts)
+            cases.push(c)
+        } else if p.cur == T_DEFAULT {
+            let tkn = p.bump()
+            let separator = p.case_separator()?
+            let stmts = p.inner_list(P5_END_CASE)?
+            let c = p.t.node(.StmtDefault, join(p.tp(tkn), p.last_pos(stmts)))
+            p.t.set_tok(c, .DefaultTkn, tkn)
+            p.t.set_tok(c, .CaseSeparatorTkn, separator)
+            p.t.set_children(c, .Stmts, move stmts)
+            cases.push(c)
+        } else {
+            return cases
+        }
+    }
+}
+
+priv fn P5.case_separator(mut p: P5) -> u32 fails { P5Err } {
+    if p.cur == COLON || p.cur == SEMI { return p.bump() }
+    fail p.error()
+}
+
+priv fn P5.foreach_statement(mut p: P5) -> u32 fails { P5Err } {
+    let foreach_tkn = p.bump()
+    let open = p.expect(LPAREN)?
+    let expr = p.expr()?
+    let as_tkn = p.expect(T_AS)?
+    let first = p.foreach_variable()?
+    let arrow: Option<u32> = .None
+    let second: Option<P5ForeachVar> = .None
+    if p.eat(T_DOUBLE_ARROW) is .Some(a) {
+        arrow = .Some(a)
+        second = .Some(p.foreach_variable()?)
+    }
+    let close = p.expect(RPAREN)?
+    let n = p.t.node(.StmtForeach, .None)
+    let end = p.loop_body(n, T_ENDFOREACH, .EndForeachTkn)?
+    p.t.set_pos(n, join(p.tp(foreach_tkn), end))
+    p.t.set_tok(n, .ForeachTkn, foreach_tkn)
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_child(n, .Expr, expr)
+    p.t.set_tok(n, .AsTkn, as_tkn)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    let var = first
+    if second is .Some(v) {
+        p.t.set_tok_opt(n, .DoubleArrowTkn, arrow)
+        if first.amp is .Some(amp) {
+            let amp_pos = p.tp(amp)
+            p.semantic_error("Key element cannot be a reference", amp_pos)
+        }
+        p.t.set_child(n, .Key, first.var)
+        var = v
+    }
+    p.t.set_tok_opt(n, .AmpersandTkn, var.amp)
+    p.t.set_child(n, .Var, var.var)
+    n
+}
+
+priv fn P5.foreach_variable(mut p: P5) -> P5ForeachVar fails { P5Err } {
+    if p.cur == AMP {
+        let amp = p.bump()
+        let var = p.variable()?
+        return P5ForeachVar { amp: .Some(amp), var }
+    }
+    if p.cur == T_LIST {
+        let list = p.list_expr(true)?
+        return P5ForeachVar { amp: .None, var: list }
+    }
+    let var = p.variable()?
+    P5ForeachVar { amp: .None, var }
+}
+
+priv fn P5.declare_statement(mut p: P5) -> u32 fails { P5Err } {
+    let declare_tkn = p.bump()
+    let open = p.expect(LPAREN)?
+    let consts = P5SepList.one(p.constant()?)
+    while p.cur == COMMA {
+        let comma = p.bump()
+        let c = p.constant()?
+        consts.push(comma, c)
+    }
+    let close = p.expect(RPAREN)?
+    let n = p.t.node(.StmtDeclare, .None)
+    let end = p.loop_body(n, T_ENDDECLARE, .EndDeclareTkn)?
+    p.t.set_pos(n, join(p.tp(declare_tkn), end))
+    p.t.set_tok(n, .DeclareTkn, declare_tkn)
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_list(n, .Consts, move consts.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move consts.seps)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    n
+}
+
+priv fn P5.try_statement(mut p: P5) -> u32 fails { P5Err } {
+    let try_tkn = p.bump()
+    let open = p.expect(LBRACE)?
+    p.depth += 1
+    let depth = p.depth
+    let stmts: Vec<u32> = []
+    let close: u32 = 0
+    let catches: Vec<u32> = []
+    let finally: Option<u32> = .None
+    let ok = false
+    // The try body stays on the Go parser stack until the catches and the
+    // finally block are reduced, so errors in those resume it.
+    loop {
+        let listed = try {
+            p.list_into(mut stmts, depth, RBRACE)?
+            true
+        } catch { P5Err { .. } => false }
+        if !listed { break }
+        close = p.bump()
+        let got = try {
+            let (c, f) = p.catches_and_finally()?
+            catches = c
+            finally = f
+            true
+        } catch { P5Err { .. } => false }
+        if got {
+            ok = true
+            break
+        }
+        if !p.recover(depth) { break }
+    }
+    p.depth -= 1
+    if !ok { fail P5Err {} }
+    let end = if finally is .Some(f) { p.np(f) } else { p.last_pos(catches) }
+    let n = p.t.node(.StmtTry, join(p.tp(try_tkn), end))
+    p.t.set_tok(n, .TryTkn, try_tkn)
+    p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+    p.t.set_children(n, .Stmts, move stmts)
+    p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+    p.t.set_children(n, .Catches, move catches)
+    p.t.set_child_opt(n, .Finally, finally)
+    n
+}
+
+priv fn P5.catches_and_finally(mut p: P5) -> (Vec<u32>, Option<u32>) fails { P5Err } {
+    let catches: Vec<u32> = []
+    if p.cur == T_CATCH { catches = p.catch_statement()? }
+    let finally: Option<u32> = .None
+    if p.eat(T_FINALLY) is .Some(tkn) {
+        let (open, stmts, close) = p.block()?
+        let n = p.t.node(.StmtFinally, join(p.tp(tkn), p.tp(close)))
+        p.t.set_tok(n, .FinallyTkn, tkn)
+        p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+        p.t.set_children(n, .Stmts, move stmts)
+        p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+        finally = .Some(n)
+    }
+    (catches, finally)
+}
+
+/// A `StmtCatch` node.
+priv fn P5.catch_node(mut p: P5, catch_tkn: u32, open: u32, class: u32, var: u32, close: u32, open_curly: u32, move stmts: Vec<u32>, close_curly: u32) -> u32 {
+    let n = p.t.node(.StmtCatch, join(p.tp(catch_tkn), p.tp(close_curly)))
+    p.t.set_tok(n, .CatchTkn, catch_tkn)
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_children(n, .Types, [class])
+    p.t.set_child(n, .Var, var)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    p.t.set_tok(n, .OpenCurlyBracketTkn, open_curly)
+    p.t.set_children(n, .Stmts, move stmts)
+    p.t.set_tok(n, .CloseCurlyBracketTkn, close_curly)
+    n
+}
+
+/// `catch_statement`; the first catch body stays on the Go parser stack
+/// until the additional catches are reduced.
+priv fn P5.catch_statement(mut p: P5) -> Vec<u32> fails { P5Err } {
+    let (catch_tkn, open, class, var, close) = p.catch_header()?
+    let open_curly = p.expect(LBRACE)?
+    p.depth += 1
+    let depth = p.depth
+    let stmts: Vec<u32> = []
+    let close_curly: u32 = 0
+    let more: Vec<u32> = []
+    let ok = false
+    loop {
+        let listed = try {
+            p.list_into(mut stmts, depth, RBRACE)?
+            true
+        } catch { P5Err { .. } => false }
+        if !listed { break }
+        close_curly = p.bump()
+        let got = try {
+            more = p.additional_catches()?
+            true
+        } catch { P5Err { .. } => false }
+        if got {
+            ok = true
+            break
+        }
+        if !p.recover(depth) { break }
+    }
+    p.depth -= 1
+    if !ok { fail P5Err {} }
+    let first = p.catch_node(catch_tkn, open, class, var, close, open_curly, move stmts, close_curly)
+    let catches: Vec<u32> = [first]
+    for c in more { catches.push(c) }
+    catches
+}
+
+priv fn P5.catch_header(mut p: P5) -> (u32, u32, u32, u32, u32) fails { P5Err } {
+    let catch_tkn = p.bump()
+    let open = p.expect(LPAREN)?
+    let class = p.fully_qualified_class_name()?
+    let tok = p.expect(T_VARIABLE)?
+    let var = p.var_node(tok)
+    let close = p.expect(RPAREN)?
+    (catch_tkn, open, class, var, close)
+}
+
+priv fn P5.additional_catches(mut p: P5) -> Vec<u32> fails { P5Err } {
+    let catches: Vec<u32> = []
+    while p.cur == T_CATCH {
+        let (catch_tkn, open, class, var, close) = p.catch_header()?
+        let (open_curly, stmts, close_curly) = p.block()?
+        let c = p.catch_node(catch_tkn, open, class, var, close, open_curly, move stmts, close_curly)
+        catches.push(c)
+    }
+    catches
+}
+
+/// `parameter_list`.
+pub fn P5.parameter_list(mut p: P5) -> P5SepList fails { P5Err } {
+    if p.cur == RPAREN { return P5SepList {} }
+    let list = P5SepList.one(p.parameter()?)
+    while p.cur == COMMA {
+        let comma = p.bump()
+        let param = p.parameter()?
+        list.push(comma, param)
+    }
+    list
+}
+
+priv fn P5.parameter(mut p: P5) -> u32 fails { P5Err } {
+    let ty: Option<u32> = .None
+    if p.cur == T_ARRAY || p.cur == T_CALLABLE {
+        let tok = p.bump()
+        ty = .Some(p.ident(tok))
+    } else if p.cur == T_STRING || p.cur == T_NAMESPACE || p.cur == T_NS_SEPARATOR {
+        ty = .Some(p.fully_qualified_class_name()?)
+    }
+    let amp = p.eat(AMP)
+    let variadic = p.eat(T_ELLIPSIS)
+    let tok = p.expect(T_VARIABLE)?
+    let var_pos = p.tp(tok)
+    let var = p.var_node(tok)
+    let start = var_pos
+    if ty is .Some(x) {
+        start = p.np(x)
+    } else if amp is .Some(x) {
+        start = p.tp(x)
+    } else if variadic is .Some(x) {
+        start = p.tp(x)
+    }
+    let equal = p.eat(EQ)
+    let default: Option<u32> = .None
+    let end = var_pos
+    if equal.is_some() {
+        let d = p.expr()?
+        end = p.np(d)
+        default = .Some(d)
+    }
+    let n = p.t.node(.Parameter, join(start, end))
+    p.t.set_child_opt(n, .Type, ty)
+    p.t.set_tok_opt(n, .AmpersandTkn, amp)
+    p.t.set_tok_opt(n, .VariadicTkn, variadic)
+    p.t.set_child(n, .Var, var)
+    p.t.set_tok_opt(n, .EqualTkn, equal)
+    p.t.set_child_opt(n, .DefaultValue, default)
+    n
+}
+
+/// `fully_qualified_class_name`.
+pub fn P5.fully_qualified_class_name(mut p: P5) -> u32 fails { P5Err } {
+    match p.cur {
+        T_STRING => {
+            let first = p.bump()
+            let name = p.namespace_name(first)?
+            p.stmt_name(move name)
+        },
+        T_NAMESPACE => {
+            let ns = p.bump()
+            let sep = p.expect(T_NS_SEPARATOR)?
+            let first = p.expect(T_STRING)?
+            let name = p.namespace_name(first)?
+            p.name_relative(ns, sep, move name)
+        },
+        T_NS_SEPARATOR => {
+            let sep = p.bump()
+            let first = p.expect(T_STRING)?
+            let name = p.namespace_name(first)?
+            p.name_fully_qualified(sep, move name)
+        },
+        _ => fail p.error(),
+    }
+}
+
+priv fn P5.class_declaration(mut p: P5) -> u32 fails { P5Err } {
+    if p.cur == T_INTERFACE { return p.interface_declaration()? }
+    let start_pos: Option<Pos> = .None
+    let modifiers: Vec<u32> = []
+    let class_tkn: Option<u32> = .None
+    let trait_tkn: Option<u32> = .None
+    if p.cur == T_CLASS {
+        let class = p.bump()
+        start_pos = p.tp(class)
+        class_tkn = .Some(class)
+    } else if p.cur == T_TRAIT {
+        let tkn = p.bump()
+        start_pos = p.tp(tkn)
+        trait_tkn = .Some(tkn)
+    } else {
+        let modifier = p.bump()
+        let class = p.expect(T_CLASS)?
+        start_pos = p.tp(modifier)
+        modifiers.push(p.ident(modifier))
+        class_tkn = .Some(class)
+    }
+    let name = p.expect(T_STRING)?
+    let extends_tkn = p.eat(T_EXTENDS)
+    let extends: Option<u32> = .None
+    if extends_tkn.is_some() { extends = .Some(p.fully_qualified_class_name()?) }
+    let implements_tkn = p.eat(T_IMPLEMENTS)
+    let implements = P5SepList {}
+    if implements_tkn.is_some() { implements = p.interface_list()? }
+    let open = p.expect(LBRACE)?
+    let stmts = p.class_statement_list()?
+    let close = p.expect(RBRACE)?
+    let position = join(start_pos, p.tp(close))
+    if trait_tkn is .Some(tt) {
+        if extends_tkn is .Some(tkn) {
+            let class = extends ?? 0
+            p.semantic_error("A trait cannot extend a class. Traits can only be composed from other traits with the 'use' keyword", join(p.tp(tkn), p.np(class)))
+        }
+        if implements_tkn is .Some(tkn) {
+            p.semantic_error("A trait cannot implement an interface", join(p.tp(tkn), p.last_pos(implements.items)))
+        }
+        let n = p.t.node(.StmtTrait, position)
+        p.t.set_tok(n, .TraitTkn, tt)
+        let id = p.ident(name)
+        p.t.set_child(n, .Name, id)
+        p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+        p.t.set_children(n, .Stmts, move stmts)
+        p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+        return n
+    }
+    let n = p.t.node(.StmtClass, position)
+    p.t.set_list(n, .Modifiers, move modifiers)
+    p.t.set_tok_opt(n, .ClassTkn, class_tkn)
+    let id = p.ident(name)
+    p.t.set_child(n, .Name, id)
+    p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+    p.t.set_children(n, .Stmts, move stmts)
+    p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+    if extends_tkn is .Some(tkn) {
+        p.t.set_tok(n, .ExtendsTkn, tkn)
+        p.t.set_child_opt(n, .Extends, extends)
+    }
+    if implements_tkn is .Some(tkn) {
+        p.t.set_tok(n, .ImplementsTkn, tkn)
+        p.t.set_list(n, .Implements, move implements.items)
+        p.t.set_tok_list(n, .ImplementsSeparatorTkns, move implements.seps)
+    }
+    n
+}
+
+priv fn P5.interface_declaration(mut p: P5) -> u32 fails { P5Err } {
+    let interface = p.bump()
+    let name = p.expect(T_STRING)?
+    let extends_tkn = p.eat(T_EXTENDS)
+    let extends = P5SepList {}
+    if extends_tkn.is_some() { extends = p.interface_list()? }
+    let open = p.expect(LBRACE)?
+    let stmts = p.class_statement_list()?
+    let close = p.expect(RBRACE)?
+    let n = p.t.node(.StmtInterface, join(p.tp(interface), p.tp(close)))
+    p.t.set_tok(n, .InterfaceTkn, interface)
+    let id = p.ident(name)
+    p.t.set_child(n, .Name, id)
+    p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+    p.t.set_children(n, .Stmts, move stmts)
+    p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+    if extends_tkn is .Some(tkn) {
+        p.t.set_tok(n, .ExtendsTkn, tkn)
+        p.t.set_list(n, .Extends, move extends.items)
+        p.t.set_tok_list(n, .ExtendsSeparatorTkns, move extends.seps)
+    }
+    n
+}
+
+priv fn P5.interface_list(mut p: P5) -> P5SepList fails { P5Err } {
+    let list = P5SepList.one(p.fully_qualified_class_name()?)
+    while p.cur == COMMA {
+        let comma = p.bump()
+        let name = p.fully_qualified_class_name()?
+        list.push(comma, name)
+    }
+    list
+}
+
+priv fn P5.class_statement_list(mut p: P5) -> Vec<u32> fails { P5Err } {
+    let stmts: Vec<u32> = []
+    while p.cur != RBRACE { stmts.push(p.class_statement()?) }
+    stmts
+}
+
+priv fn P5.class_statement(mut p: P5) -> u32 fails { P5Err } {
+    if p.cur == T_CONST {
+        let const_tkn = p.bump()
+        let first = p.constant()?
+        let consts: Vec<u32> = [first]
+        let seps: Vec<u32> = []
+        while p.cur == COMMA {
+            seps.push(p.bump())
+            consts.push(p.constant()?)
+        }
+        let semi = p.expect(SEMI)?
+        let n = p.t.node(.StmtClassConstList, join(p.tp(const_tkn), p.tp(semi)))
+        p.t.set_tok(n, .ConstTkn, const_tkn)
+        p.t.set_children(n, .Consts, move consts)
+        p.t.set_tok_list(n, .SeparatorTkns, move seps)
+        p.t.set_tok(n, .SemiColonTkn, semi)
+        return n
+    }
+    if p.cur == T_USE { return p.trait_use()? }
+    if p.cur == T_VAR {
+        let var = p.bump()
+        let id = p.ident(var)
+        return p.property_list([id])?
+    }
+    let modifiers: Vec<u32> = []
+    while p5_is_member_modifier(p.cur) {
+        let tok = p.bump()
+        modifiers.push(p.ident(tok))
+    }
+    if p.cur == T_FUNCTION { return p.method(move modifiers)? }
+    if !modifiers.is_empty() && p.cur == T_VARIABLE { return p.property_list(move modifiers)? }
+    fail p.error()
+}
+
+priv fn P5.property_list(mut p: P5, move modifiers: Vec<u32>) -> u32 fails { P5Err } {
+    let props = P5SepList.one(p.property()?)
+    while p.cur == COMMA {
+        let comma = p.bump()
+        let prop = p.property()?
+        props.push(comma, prop)
+    }
+    let semi = p.expect(SEMI)?
+    let n = p.t.node(.StmtPropertyList, join(p.first_pos(modifiers), p.tp(semi)))
+    p.t.set_children(n, .Modifiers, move modifiers)
+    p.t.set_list(n, .Props, move props.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move props.seps)
+    p.t.set_tok(n, .SemiColonTkn, semi)
+    n
+}
+
+priv fn P5.property(mut p: P5) -> u32 fails { P5Err } {
+    let tok = p.expect(T_VARIABLE)?
+    let var_pos = p.tp(tok)
+    let var = p.var_node(tok)
+    if p.eat(EQ) is .Some(equal) {
+        let expr = p.static_scalar()?
+        let n = p.t.node(.StmtProperty, join(var_pos, p.np(expr)))
+        p.t.set_child(n, .Var, var)
+        p.t.set_tok(n, .EqualTkn, equal)
+        p.t.set_child(n, .Expr, expr)
+        return n
+    }
+    let n = p.t.node(.StmtProperty, join(var_pos, var_pos))
+    p.t.set_child(n, .Var, var)
+    n
+}
+
+/// A method; `modifiers` empty for none (Go nil).
+priv fn P5.method(mut p: P5, move modifiers: Vec<u32>) -> u32 fails { P5Err } {
+    let function = p.bump()
+    let amp = p.eat(AMP)
+    let name = p.expect(T_STRING)?
+    let open = p.expect(LPAREN)?
+    let params = p.parameter_list()?
+    let close = p.expect(RPAREN)?
+    let body: u32 = 0
+    if p.cur == SEMI {
+        let semi = p.bump()
+        body = p.t.node(.StmtNop, join(p.tp(semi), p.tp(semi)))
+        p.t.set_tok(body, .SemiColonTkn, semi)
+    } else if p.cur == LBRACE {
+        let (o, stmts, c) = p.block()?
+        body = p.t.node(.StmtStmtList, join(p.tp(o), p.tp(c)))
+        p.t.set_tok(body, .OpenCurlyBracketTkn, o)
+        p.t.set_children(body, .Stmts, move stmts)
+        p.t.set_tok(body, .CloseCurlyBracketTkn, c)
+    } else {
+        fail p.error()
+    }
+    let start = if modifiers.is_empty() { p.tp(function) } else { p.first_pos(modifiers) }
+    let n = p.t.node(.StmtClassMethod, join(start, p.np(body)))
+    p.t.set_list(n, .Modifiers, move modifiers)
+    p.t.set_tok(n, .FunctionTkn, function)
+    p.t.set_tok_opt(n, .AmpersandTkn, amp)
+    let id = p.ident(name)
+    p.t.set_child(n, .Name, id)
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_list(n, .Params, move params.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move params.seps)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    p.t.set_child(n, .Stmt, body)
+    n
+}
+
+priv fn P5.trait_use(mut p: P5) -> u32 fails { P5Err } {
+    let use_tkn = p.bump()
+    let traits = P5SepList.one(p.fully_qualified_class_name()?)
+    while p.cur == COMMA {
+        let comma = p.bump()
+        let name = p.fully_qualified_class_name()?
+        traits.push(comma, name)
+    }
+    let n = p.t.node(.StmtTraitUse, .None)
+    p.t.set_tok(n, .UseTkn, use_tkn)
+    p.t.set_list(n, .Traits, move traits.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move traits.seps)
+    let end: Option<Pos> = .None
+    if p.cur == SEMI {
+        let semi = p.bump()
+        end = p.tp(semi)
+        p.t.set_tok(n, .SemiColonTkn, semi)
+    } else if p.cur == LBRACE {
+        let open = p.bump()
+        let adaptations: Vec<u32> = []
+        while p.cur != RBRACE { adaptations.push(p.trait_adaptation()?) }
+        let close = p.bump()
+        end = p.tp(close)
+        p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+        p.t.set_list(n, .Adaptations, move adaptations)
+        p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+    } else {
+        fail p.error()
+    }
+    p.t.set_pos(n, join(p.tp(use_tkn), end))
+    n
+}
+
+priv fn P5.trait_adaptation(mut p: P5) -> u32 fails { P5Err } {
+    // trait_method_reference: T_STRING, or a class name '::' T_STRING
+    let r = P5MethodRef { pos: .None, trait_name: .None, double_colon: .None, method: 0 }
+    if p.cur == T_STRING {
+        let first = p.bump()
+        if p.cur == T_NS_SEPARATOR || p.cur == T_PAAMAYIM_NEKUDOTAYIM {
+            let name = p.namespace_name(first)?
+            let class = p.stmt_name(move name)
+            r = p.method_reference_tail(class)?
+        } else {
+            let id = p.ident(first)
+            r = P5MethodRef { pos: join(p.tp(first), p.tp(first)), trait_name: .None, double_colon: .None, method: id }
+        }
+    } else if p.cur == T_NAMESPACE || p.cur == T_NS_SEPARATOR {
+        let class = p.fully_qualified_class_name()?
+        r = p.method_reference_tail(class)?
+    } else {
+        fail p.error()
+    }
+    if r.trait_name.is_some() && p.cur == T_INSTEADOF {
+        let insteadof = p.bump()
+        let list = P5SepList.one(p.fully_qualified_class_name()?)
+        while p.cur == COMMA {
+            let comma = p.bump()
+            let name = p.fully_qualified_class_name()?
+            list.push(comma, name)
+        }
+        let semi = p.expect(SEMI)?
+        let n = p.t.node(.StmtTraitUsePrecedence, join(r.pos, p.last_pos(list.items)))
+        p.t.set_child_opt(n, .Trait, r.trait_name)
+        p.t.set_tok_opt(n, .DoubleColonTkn, r.double_colon)
+        p.t.set_child(n, .Method, r.method)
+        p.t.set_tok(n, .InsteadofTkn, insteadof)
+        p.t.set_list(n, .Insteadof, move list.items)
+        p.t.set_tok_list(n, .SeparatorTkns, move list.seps)
+        p.t.set_tok(n, .SemiColonTkn, semi)
+        return n
+    }
+    let as_tkn = p.expect(T_AS)?
+    let n = p.t.node(.StmtTraitUseAlias, .None)
+    p.t.set_child_opt(n, .Trait, r.trait_name)
+    p.t.set_tok_opt(n, .DoubleColonTkn, r.double_colon)
+    p.t.set_child(n, .Method, r.method)
+    p.t.set_tok(n, .AsTkn, as_tkn)
+    if p5_is_member_modifier(p.cur) {
+        let tok = p.bump()
+        let modifier = p.ident(tok)
+        if p.cur == T_STRING {
+            let alias = p.bump()
+            p.t.set_pos(n, join(r.pos, p.tp(alias)))
+            let id = p.ident(alias)
+            p.t.set_child(n, .Alias, id)
+        } else {
+            p.t.set_pos(n, join(r.pos, p.np(modifier)))
+        }
+        p.t.set_child(n, .Modifier, modifier)
+    } else {
+        let alias = p.expect(T_STRING)?
+        p.t.set_pos(n, join(r.pos, p.tp(alias)))
+        let id = p.ident(alias)
+        p.t.set_child(n, .Alias, id)
+    }
+    let semi = p.expect(SEMI)?
+    p.t.set_tok(n, .SemiColonTkn, semi)
+    n
+}
+
+priv fn P5.method_reference_tail(mut p: P5, class: u32) -> P5MethodRef fails { P5Err } {
+    let double_colon = p.expect(T_PAAMAYIM_NEKUDOTAYIM)?
+    let method = p.expect(T_STRING)?
+    let position = join(p.np(class), p.tp(method))
+    let id = p.ident(method)
+    P5MethodRef { pos: position, trait_name: .Some(class), double_colon: .Some(double_colon), method: id }
+}
+
+pub fn P5.name_part(mut p: P5, tok: u32) -> u32 {
+    let n = p.t.node(.NamePart, join(p.tp(tok), p.tp(tok)))
+    p.t.set_value(n, .Value, tok)
+    p.t.set_tok(n, .StringTkn, tok)
+    n
+}
+
+pub fn P5.name_relative(mut p: P5, ns: u32, sep: u32, move name: P5SepList) -> u32 {
+    let n = p.t.node(.NameRelative, join(p.tp(ns), p.last_pos(name.items)))
+    p.t.set_tok(n, .NsTkn, ns)
+    p.t.set_tok(n, .NsSeparatorTkn, sep)
+    p.t.set_list(n, .Parts, move name.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move name.seps)
+    n
+}
+
+pub fn P5.name_fully_qualified(mut p: P5, sep: u32, move name: P5SepList) -> u32 {
+    let n = p.t.node(.NameFullyQualified, join(p.tp(sep), p.last_pos(name.items)))
+    p.t.set_tok(n, .NsSeparatorTkn, sep)
+    p.t.set_list(n, .Parts, move name.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move name.seps)
+    n
+}
+
+/// Variable node for a `T_VARIABLE` token.
+pub fn P5.var_node(mut p: P5, tok: u32) -> u32 {
+    let id = p.ident(tok)
+    let n = p.t.node(.ExprVariable, join(p.tp(tok), p.tp(tok)))
+    p.t.set_child(n, .Name, id)
+    n
+}
+
+pub fn P5.bare_yield(mut p: P5, tok: u32) -> u32 {
+    let n = p.t.node(.ExprYield, join(p.tp(tok), p.tp(tok)))
+    p.t.set_tok(n, .YieldTkn, tok)
+    n
+}
+
+/// Statement list of an alternative syntax block.
+priv fn P5.stmt_list(mut p: P5, move stmts: Vec<u32>) -> u32 {
+    let n = p.t.node(.StmtStmtList, join(p.first_pos(stmts), p.last_pos(stmts)))
+    p.t.set_children(n, .Stmts, move stmts)
+    n
+}
