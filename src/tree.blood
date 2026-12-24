@@ -46,7 +46,7 @@ pub enum SlotKind {
     Bytes
 }
 
-/// Field of a node: a token or node index in `a`, a list index of `Tree.lists` in `a`,
+/// Field of a node: a token or node index in `a`, a list `Tree.items[a..b]`,
 /// or bytes `src[a..b]`. The slots of one node are linked through `next`.
 @derive(Copy)
 pub struct Slot {
@@ -76,8 +76,8 @@ pub struct Tree {
     pub nodes: Vec<Node>
     /// Fields of all nodes.
     pub slots: Vec<Slot>
-    /// Node and token lists of the slots.
-    pub lists: Vec<Vec<u32>>
+    /// Node and token lists of the slots, back to back.
+    pub items: Vec<u32>
 }
 
 pub fn Tree.new(move src: Vec<u8>) -> Tree {
@@ -88,7 +88,7 @@ pub fn Tree.new(move src: Vec<u8>) -> Tree {
         ff: Vec.with_capacity<Token>(n / 8 + 16),
         nodes: Vec.with_capacity<Node>(n / 4 + 16),
         slots: Vec.with_capacity<Slot>(n / 2 + 16),
-        lists: Vec.with_capacity<Vec<u32>>(n / 16 + 16),
+        items: Vec.with_capacity<u32>(n / 8 + 16),
     }
 }
 
@@ -201,15 +201,15 @@ pub fn Tree.set_child_opt(mut t: Tree, n: u32, f: Field, c: Option<u32>) {
 }
 
 pub fn Tree.set_children(mut t: Tree, n: u32, f: Field, move v: Vec<u32>) {
-    let id = t.lists.len().to_u32()
-    t.lists.push(move v)
-    t.put(n, f, .Children, id, 0)
+    let a = t.items.len().to_u32()
+    t.items.append_copy(v)
+    t.put(n, f, .Children, a, t.items.len().to_u32())
 }
 
 pub fn Tree.set_toks(mut t: Tree, n: u32, f: Field, move v: Vec<u32>) {
-    let id = t.lists.len().to_u32()
-    t.lists.push(move v)
-    t.put(n, f, .Toks, id, 0)
+    let a = t.items.len().to_u32()
+    t.items.append_copy(v)
+    t.put(n, f, .Toks, a, t.items.len().to_u32())
 }
 
 /// Set a `[]byte` field to the text of token `tok`, if it has any.
@@ -259,5 +259,5 @@ pub fn Tree.children(t: Tree, n: u32, f: Field) -> Option<Vec<u32>> {
     let s = t.find(n, f)
     if s == NO_SLOT { return .None }
     let x = t.slots[s.to_u64()]
-    if x.kind == .Children || x.kind == .Toks { .Some(t.lists[x.a.to_u64()].clone()) } else { .None }
+    if x.kind == .Children || x.kind == .Toks { .Some(t.items[x.a.to_u64()..x.b.to_u64()].to_vec()) } else { .None }
 }

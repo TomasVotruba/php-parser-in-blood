@@ -103,7 +103,7 @@ pub fn Dumper.dump_toks(mut d: Dumper, t: Tree, n: u32, f: Field) {
     if s == NO_SLOT { return }
     let x = t.slots[s.to_u64()]
     if x.kind == .Toks {
-        let xs = t.lists[x.a.to_u64()]
+        let xs = t.items[x.a.to_u64()..x.b.to_u64()]
         d.line(f.name())
         if xs.is_empty() {
             d.out.push_str(": []*token.Token{},\n")
@@ -129,7 +129,7 @@ pub fn Dumper.dump_children(mut d: Dumper, t: Tree, n: u32, f: Field) {
     if s == NO_SLOT { return }
     let x = t.slots[s.to_u64()]
     if x.kind == .Children {
-        let xs = t.lists[x.a.to_u64()]
+        let xs = t.items[x.a.to_u64()..x.b.to_u64()]
         d.line(f.name())
         if xs.is_empty() {
             d.out.push_str(": []ast.Vertex{},\n")
