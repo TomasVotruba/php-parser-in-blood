@@ -1,0 +1,45 @@
+// Port of php-parser-in-rust tests/doccomment.rs.
+namespace php_parser
+
+/// The first class of `src`, top-level or in a namespace.
+priv fn first_class(t: Tree, root: u32) -> u32 {
+    for s in t.list_of(root, .Stmts) {
+        if t.kind(s) == .StmtClass { return s }
+        if t.kind(s) == .StmtNamespace {
+            for inner in t.list_of(s, .Stmts) {
+                if t.kind(inner) == .StmtClass { return inner }
+            }
+        }
+    }
+    NO_NODE
+}
+
+test "get_doc_comment_of_class" {
+    let r = parse(std.bytes.of_str("<?php\n/**\n * @api\n */\nfinal class Foo\n{\n}\n"), Version.new(8, 4))
+    let c = first_class(r.tree, r.root ?? 0)
+    assert c != NO_NODE
+    let doc = get_doc_comment(r.tree, c)
+    assert doc.is_some()
+    assert get_doc_comment_text(r.tree, c).contains("@api")
+}
+
+test "get_doc_comment_with_attribute" {
+    let r = parse(std.bytes.of_str("<?php\n/** @deprecated */\n#[SomeAttribute]\nfinal class Bar\n{\n}\n"), Version.new(8, 4))
+    let c = first_class(r.tree, r.root ?? 0)
+    assert get_doc_comment_text(r.tree, c).contains("@deprecated")
+}
+
+test "get_doc_comment_none" {
+    let r = parse(std.bytes.of_str("<?php\nfinal class Baz\n{\n}\n"), Version.new(8, 4))
+    let c = first_class(r.tree, r.root ?? 0)
+    assert get_doc_comment(r.tree, c).is_none()
+    assert get_doc_comment_text(r.tree, c) == ""
+}
+
+test "get_doc_comment_of_method_and_namespaced_class" {
+    let r = parse(std.bytes.of_str("<?php\nnamespace App;\nclass Foo\n{\n    /** first */\n    /** @return int */\n    public function run() {}\n}\n"), Version.new(8, 4))
+    let c = first_class(r.tree, r.root ?? 0)
+    let m = r.tree.list_of(c, .Stmts)[0]
+    assert get_doc_comment_text(r.tree, m) == "/** @return int */"
+    assert get_doc_comment_text(r.tree, c) == ""
+}

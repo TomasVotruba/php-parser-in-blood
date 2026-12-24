@@ -1,0 +1,297 @@
+// Port of php-parser-in-rust tests/classresolver.rs. Sources Rust parses as
+// PHP 7.2 are parsed as PHP 8.0 here: the Blood port has only the PHP 8 grammar.
+namespace php_parser
+
+priv fn registry_of(src: str, version: Version) -> Registry {
+    let p = parse(std.bytes.of_str(src), version)
+    let r = Registry.new()
+    r.collect(p.tree, p.root ?? 0)
+    r
+}
+
+priv fn registry(src: str) -> Registry { registry_of(src, Version.new(8, 0)) }
+
+priv fn cr_ident(mut t: Tree, v: str) -> u32 {
+    let n = t.mk(.Identifier)
+    t.with_value(n, .Value, v)
+}
+
+priv fn cr_method(mut t: Tree, name: str, params: Vec<str>) -> u32 {
+    let ps: Vec<u32> = []
+    for p in params {
+        let id = cr_ident(mut t, p)
+        let v = t.mk(.ExprVariable)
+        t.set_child(v, .Name, id)
+        let param = t.mk(.Parameter)
+        ps.push(t.with(param, .Var, v))
+    }
+    let nm = cr_ident(mut t, name)
+    let m = t.mk(.StmtClassMethod)
+    t.set_child(m, .Name, nm)
+    t.with_list(m, .Params, move ps)
+}
+
+// A hand-built tree: `class Base { function sum($a, $b) {} } class Child extends Base {}`.
+test "registry_hand_built_inherited_method" {
+    let t = Tree.new([])
+    let base_name = cr_ident(mut t, "Base")
+    let sum = cr_method(mut t, "sum", ["$$a", "$$b"])
+    let base = t.mk(.StmtClass)
+    t.set_child(base, .Name, base_name)
+    t.set_children(base, .Stmts, [sum])
+    let child_name = cr_ident(mut t, "Child")
+    let part = t.mk(.NamePart)
+    t.with_value(part, .Value, "Base")
+    let ext = t.mk(.Name)
+    t.set_children(ext, .Parts, [part])
+    let child = t.mk(.StmtClass)
+    t.set_child(child, .Name, child_name)
+    t.set_child(child, .Extends, ext)
+    let root = t.mk(.Root)
+    t.set_children(root, .Stmts, [base, child])
+
+    let r = Registry.new()
+    r.collect(t, root)
+    assert r.lookup_method_parameter_count("Child", "sum") == .Some(2)
+    assert r.lookup_method_parameter_names("Base", "sum") == .Some(["$$a", "$$b"])
+    assert r.inherits_visible_method("Base", "sum") == (true, true)
+    assert r.descendant_declares_method("Base", "sum") == (false, true)
+    assert (r.descendant_overrides("Base", "sum") ?? [MethodRef { tree: 9, node: 9 }]).len() == 0
+    assert r.extended_class_names().contains("Base")
+    assert r.is_subtype_of("Child", "Base")
+}
+
+test "registry_own_method" {
+    let r = registry("<?php\nclass Calculator\n{\n    private function sum($$first, $$second) {}\n}")
+    assert r.lookup_method_parameter_count("Calculator", "sum") == .Some(2)
+}
+
+test "registry_inherited_method" {
+    let r = registry("<?php\nclass Base\n{\n    protected function change($$reservation) {}\n}\n\nclass Child extends Base {}")
+    assert r.lookup_method_parameter_count("Child", "change") == .Some(1)
+}
+
+test "registry_ambiguous_name" {
+    let r = registry("<?php\nclass Ledger\n{\n    private function record($$entity, $$data) {}\n}\n\nclass Ledger\n{\n    private function record($$row) {}\n}")
+    assert r.lookup_method_parameter_count("Ledger", "record").is_none()
+}
+
+test "registry_unknown_method" {
+    let r = registry("<?php\nclass Calculator\n{\n    private function sum($$first) {}\n}")
+    assert r.lookup_method_parameter_count("Calculator", "missing").is_none()
+    assert r.lookup_method_parameter_count("Unknown", "sum").is_none()
+}
+
+test "registry_namespaced_inheritance" {
+    let base = parse(std.bytes.of_str("<?php\nnamespace App\\Base;\n\nclass Controller\n{\n    protected function handle($$request) {}\n}"), Version.new(8, 0))
+    let child = parse(std.bytes.of_str("<?php\nnamespace App\\Web;\n\nuse App\\Base\\Controller;\n\nclass RoomController extends Controller {}"), Version.new(8, 0))
+    let r = Registry.new()
+    r.collect(base.tree, base.root ?? 0)
+    r.collect(child.tree, child.root ?? 0)
+    assert r.lookup_method_parameter_count("App\\Web\\RoomController", "handle") == .Some(1)
+    assert r.descendant_overrides("App\\Base\\Controller", "handle") == .Some([])
+}
+
+test "registry_inherits_visible_method_protected" {
+    let r = registry("<?php\nclass Base\n{\n    protected function run() {}\n}\n\nclass Child extends Base {}")
+    assert r.inherits_visible_method("Child", "run") == (true, true)
+}
+
+test "registry_inherits_visible_method_private_imposes_no_constraint" {
+    let r = registry("<?php\nclass Base\n{\n    private function run() {}\n}\n\nclass Child extends Base {}")
+    assert r.inherits_visible_method("Child", "run") == (false, true)
+}
+
+test "registry_inherits_visible_method_unknown_ancestor" {
+    let r = registry("<?php\nclass Child extends \\Vendor\\Base {}")
+    assert !r.inherits_visible_method("Vendor\\Base", "run").1
+}
+
+test "registry_inherits_visible_property_protected" {
+    let r = registry("<?php\nclass Base\n{\n    protected $$value;\n}\n\nclass Child extends Base {}")
+    assert r.inherits_visible_property("Child", "value") == (true, true)
+}
+
+test "registry_inherits_visible_property_private_imposes_no_constraint" {
+    let r = registry("<?php\nclass Base\n{\n    private $$value;\n}\n\nclass Child extends Base {}")
+    assert r.inherits_visible_property("Child", "value") == (false, true)
+}
+
+test "registry_inherits_visible_property_unknown_ancestor" {
+    let r = registry("<?php\nclass Child extends \\Vendor\\Base {}")
+    assert !r.inherits_visible_property("Vendor\\Base", "value").1
+}
+
+test "registry_inherits_visible_property_promoted" {
+    let r = registry("<?php\nclass Base\n{\n    public function __construct(protected string $$value) {}\n}\n\nclass Child extends Base {}")
+    assert r.inherits_visible_property("Child", "value") == (true, true)
+}
+
+priv const BASE_WITH_CHILD_OVERRIDE: str = "<?php\nclass Base\n{\n    protected function setFilters($$name) {}\n}\n\nclass Child extends Base\n{\n    protected function setFilters($$name) {}\n}"
+
+priv const BASE_WITH_UNRELATED_CHILD: str = "<?php\nclass Base\n{\n    protected function setFilters($$name) {}\n}\n\nclass Child extends Base\n{\n    protected function other($$name) {}\n}"
+
+priv const BASE_ONLY: str = "<?php\nclass Base\n{\n    protected function setFilters($$name) {}\n}"
+
+priv const BASE_WITH_ANONYMOUS_CHILD: str = "<?php\nclass Base\n{\n    protected function setFilters($$name) {}\n}\n\n$$extension = new class extends Base {};"
+
+test "registry_descendant_declares_method_direct_child" {
+    assert registry(BASE_WITH_CHILD_OVERRIDE).descendant_declares_method("Base", "setFilters") == (true, true)
+}
+
+test "registry_descendant_declares_method_grandchild" {
+    let r = registry("<?php\nclass Base\n{\n    protected function setFilters($$name) {}\n}\n\nclass Middle extends Base {}\n\nclass Leaf extends Middle\n{\n    protected function setFilters($$name) {}\n}")
+    assert r.descendant_declares_method("Base", "setFilters") == (true, true)
+}
+
+test "registry_descendant_declares_method_unrelated_name" {
+    assert registry(BASE_WITH_UNRELATED_CHILD).descendant_declares_method("Base", "setFilters") == (false, true)
+}
+
+test "registry_descendant_declares_method_unknown_class" {
+    assert registry(BASE_ONLY).descendant_declares_method("Missing", "setFilters") == (false, false)
+}
+
+test "registry_descendant_declares_method_anonymous_child" {
+    assert registry(BASE_WITH_ANONYMOUS_CHILD).descendant_declares_method("Base", "setFilters") == (false, false)
+}
+
+test "registry_descendant_declares_method_cyclic_extends" {
+    let r = registry("<?php\nclass First extends Second {}\n\nclass Second extends First {}")
+    assert r.descendant_declares_method("First", "setFilters") == (false, true)
+}
+
+priv fn override_count(r: Registry, fqn: str) -> Option<u64> {
+    let .Some(o) = r.descendant_overrides(fqn, "setFilters") else { return .None }
+    .Some(o.len())
+}
+
+test "registry_descendant_overrides_direct_child" {
+    assert override_count(registry(BASE_WITH_CHILD_OVERRIDE), "Base") == .Some(1)
+}
+
+test "registry_descendant_overrides_unrelated_name" {
+    assert override_count(registry(BASE_WITH_UNRELATED_CHILD), "Base") == .Some(0)
+}
+
+// A variadic override is unrecorded in the parameter map, so
+// descendant_declares_method misses it; descendant_overrides keeps the node.
+test "registry_descendant_overrides_variadic" {
+    let p = parse(std.bytes.of_str("<?php\nclass Base\n{\n    protected function setFilters($$name) {}\n}\n\nclass Child extends Base\n{\n    protected function setFilters(...$$names) {}\n}"), Version.new(8, 0))
+    let r = Registry.new()
+    r.collect(p.tree, p.root ?? 0)
+    let o = r.descendant_overrides("Base", "setFilters") ?? []
+    assert o.len() == 1
+    assert o[0].tree == 0
+    assert p.tree.kind(o[0].node) == .StmtClassMethod
+}
+
+test "registry_descendant_overrides_unknown_class" {
+    assert override_count(registry(BASE_ONLY), "Missing").is_none()
+}
+
+test "registry_descendant_overrides_anonymous_child" {
+    assert override_count(registry(BASE_WITH_ANONYMOUS_CHILD), "Base").is_none()
+}
+
+test "registry_is_subtype_of" {
+    let r = registry("<?php\nnamespace App;\n\nuse Symfony\\Component\\Console\\Command\\Command;\nuse Symfony\\Contracts\\EventDispatcher\\EventSubscriberInterface;\n\nabstract class BaseCommand extends Command {}\n\nclass ImportCommand extends BaseCommand {}\n\ninterface AuditableInterface extends LoggableInterface {}\n\nclass Lead implements AuditableInterface {}\n\nclass Listener implements EventSubscriberInterface {}\n\nclass Plain {}")
+    assert r.is_subtype_of("App\\ImportCommand", "Symfony\\Component\\Console\\Command\\Command")
+    assert r.is_subtype_of("App\\BaseCommand", "Symfony\\Component\\Console\\Command\\Command")
+    assert r.is_subtype_of("App\\ImportCommand", "App\\BaseCommand")
+    assert r.is_subtype_of("App\\ImportCommand", "App\\ImportCommand")
+    assert !r.is_subtype_of("App\\Plain", "Symfony\\Component\\Console\\Command\\Command")
+    assert r.is_subtype_of("App\\Listener", "Symfony\\Contracts\\EventDispatcher\\EventSubscriberInterface")
+    assert r.is_subtype_of("App\\Lead", "App\\AuditableInterface")
+    assert r.is_subtype_of("App\\Lead", "App\\LoggableInterface")
+    assert !r.is_subtype_of("App\\Lead", "App\\ImportCommand")
+    assert !r.is_subtype_of("App\\Unknown", "App\\BaseCommand")
+    assert !r.is_subtype_of("", "App\\BaseCommand")
+    assert r.interfaces_of("App\\Lead") == ["App\\AuditableInterface", "App\\LoggableInterface"]
+    assert r.is_interface("App\\AuditableInterface")
+    assert !r.is_interface("App\\Lead")
+}
+
+// A name declared twice cannot be climbed through.
+test "registry_is_subtype_of_stops_at_ambiguous_name" {
+    let r = registry("<?php\nclass Base extends \\Vendor\\Root {}\nclass Base extends \\Vendor\\Root {}\nclass Child extends Base {}")
+    assert !r.is_subtype_of("Child", "Vendor\\Root")
+    assert r.is_subtype_of("Child", "Base")
+    assert !r.is_unique("Base")
+    assert r.is_unique("Child")
+}
+
+test "registry_interface_is_no_extended_class" {
+    let r = registry("<?php\ninterface ChildInterface extends ParentInterface {}\nclass Service implements ChildInterface {}")
+    assert !r.extended_class_names().contains("ParentInterface")
+}
+
+test "registry_uses_trait_declaring_property" {
+    let r = registry("<?php\ntrait HasCache\n{\n    private array $$cache = [];\n}\nclass Service\n{\n    use HasCache;\n}")
+    assert r.uses_trait_declaring_property("Service")
+    assert r.trait_declares_property("Service", "cache")
+    assert !r.trait_declares_property("Service", "other")
+    assert !r.uses_unresolved_trait("Service")
+}
+
+test "registry_uses_trait_declaring_property_nested" {
+    let r = registry("<?php\ntrait HasCache\n{\n    private array $$cache = [];\n}\ntrait Cacheable\n{\n    use HasCache;\n}\nclass Service\n{\n    use Cacheable;\n}")
+    assert r.uses_trait_declaring_property("Service")
+}
+
+test "registry_uses_trait_declaring_property_no_property" {
+    let r = registry("<?php\ntrait Greets\n{\n    public function greet(): string { return 'hi'; }\n}\nclass Service\n{\n    use Greets;\n}")
+    assert !r.uses_trait_declaring_property("Service")
+}
+
+test "registry_has_unresolved_trait_reference" {
+    let r = registry("<?php\nclass Service\n{\n    use HasCache;\n}")
+    assert r.has_unresolved_trait_reference()
+    assert r.uses_unresolved_trait("Service")
+}
+
+test "registry_has_unresolved_trait_reference_resolved" {
+    let r = registry("<?php\ntrait HasCache\n{\n    private array $$cache = [];\n}\nclass Service\n{\n    use HasCache;\n}")
+    assert !r.has_unresolved_trait_reference()
+}
+
+test "registry_collect_traits_resolves_reference" {
+    let class_p = parse(std.bytes.of_str("<?php\nclass Service\n{\n    use HasCache;\n}"), Version.new(8, 2))
+    let trait_p = parse(std.bytes.of_str("<?php\ntrait HasCache\n{\n    private array $$cache = [];\n}"), Version.new(8, 2))
+    let r = Registry.new()
+    r.collect(class_p.tree, class_p.root ?? 0)
+    assert r.has_unresolved_trait_reference()
+    let attrs = resolve_names(trait_p.tree, trait_p.root ?? 0)
+    r.collect_traits_with_resolved_names(trait_p.tree, attrs, trait_p.root ?? 0)
+    assert !r.has_unresolved_trait_reference()
+    assert r.uses_trait_declaring_property("Service")
+}
+
+test "registry_collect_traits_skips_classes" {
+    let p = parse(std.bytes.of_str("<?php\ntrait HasCache\n{\n    private array $$cache = [];\n}\nclass VendorClass\n{\n    public function handle($$request) {}\n}"), Version.new(8, 2))
+    let attrs = resolve_names(p.tree, p.root ?? 0)
+    let r = Registry.new()
+    r.collect_traits_with_resolved_names(p.tree, attrs, p.root ?? 0)
+    assert r.lookup_method_parameter_names("VendorClass", "handle").is_none()
+}
+
+test "registry_method_reading_func_get_args" {
+    let r = registry("<?php\nclass Logger\n{\n    private function log($$message) { return implode(',', func_get_args()); }\n    private function count($$message) { return \\func_num_args(); }\n    private function second($$message) { return FUNC_GET_ARG(1); }\n    private function nested($$message) { return function () { return func_get_args(); }; }\n    private function plain($$message) { return $$message; }\n}\n\nclass ChildLogger extends Logger {}")
+    for m in ["log", "count", "second", "nested"] {
+        assert r.lookup_method_parameter_names("Logger", m).is_none()
+    }
+    assert r.lookup_method_parameter_names("ChildLogger", "log").is_none()
+    assert r.lookup_method_parameter_count("Logger", "plain") == .Some(1)
+}
+
+test "registry_descendant_declares_method_reading_func_get_args" {
+    let r = registry("<?php\nclass Base\n{\n    protected function log($$message) {}\n}\n\nclass Child extends Base\n{\n    protected function log($$message) { return func_get_args(); }\n}")
+    assert r.descendant_declares_method("Base", "log") == (true, true)
+}
+
+test "registry_is_instantiated" {
+    let r = registry("<?php\nnamespace App;\nclass Made {}\nclass Factory { public function make() { return new static(); } }\nclass Unused {}\nnew Made();")
+    assert r.is_instantiated("App\\Made")
+    assert r.is_instantiated("App\\Factory")
+    assert !r.is_instantiated("App\\Unused")
+}

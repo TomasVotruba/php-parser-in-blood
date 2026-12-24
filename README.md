@@ -51,8 +51,25 @@ What keeps it fast:
 - the PHP 7 grammar (7.0 to 7.4): the lexer's legacy mode, the hand-written parser (`src/php7_parser.blood`, `php7_expr.blood`, `php7_class.blood`), and on syntax errors the goyacc driver with the Go grammar actions, which recovers exactly like Go (`src/php7_lalr.blood`, tables in `src/gen/php7_tables.blood`)
 - the dumper (`src/dumper.blood`)
 - the PHP 5 parser (`src/php5_*.blood`) with its goyacc recognizer (tables in `src/gen/php5_tables.blood`), on the legacy mode of the lexer (`Lexer.legacy`)
+- the tree walks (`src/walk.blood`, child order in `src/gen/children.blood`), the namespace resolver (`src/nsresolver.blood`), the class registry (`src/classresolver.blood`), doc comments (`src/doccomment.blood`) and `typescope` (`src/typescope.blood`)
 
-Not ported yet: the visitors of the Rust crate (traverser, printer, formatter, namespace and class resolvers, doc comments, `typescope`).
+Not ported yet: the printer and formatter of the Rust crate.
+
+## Walking a tree
+
+Nodes are `u32` indices into the `Tree`, so a visitor is a callback per node, parents before children, children in the Rust traverser order:
+
+```blood
+let r = parse(src, Version.new(8, 4))
+let root = r.root ?? 0
+r.tree.walk(root) { n => if r.tree.kind(n) == .ExprNew { count += 1 } }
+// the tree is mutable in the callback
+walk_mut(mut r.tree, root) { t, n => if t.kind(n) == .Identifier { t.with_value(n, .Value, "renamed") } }
+```
+
+`Walk` is the cursor under both: `while w.next(t) is .Some(n) { .. }`, with `w.skip_children()` to prune. A node's children are read on the step after it, so a node changed in between is walked in its new form. `t.children_of(n)` gives the direct children.
+
+Node attributes live beside the tree in an `Attrs` map: `resolve_names(t, root)` returns one with the fully qualified name of every resolvable name and declaration (`resolved_name(attrs, n)`). `Registry.collect(t, root)` runs it and records class hierarchies and method signatures across files.
 
 ## Build
 

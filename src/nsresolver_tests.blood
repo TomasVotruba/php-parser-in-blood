@@ -1,0 +1,545 @@
+// Port of php-parser-in-rust tests/nsresolver.rs.
+namespace php_parser
+
+priv fn ns_parts(mut t: Tree, ps: Vec<str>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for p in ps {
+        let n = t.mk(.NamePart)
+        out.push(t.with_value(n, .Value, p))
+    }
+    out
+}
+
+priv fn ns_name_of(mut t: Tree, k: Kind, ps: Vec<str>) -> u32 {
+    let parts = ns_parts(mut t, ps)
+    let n = t.mk(k)
+    t.with_list(n, .Parts, move parts)
+}
+
+priv fn name(mut t: Tree, ps: Vec<str>) -> u32 { ns_name_of(mut t, .Name, ps) }
+
+priv fn fully_qualified(mut t: Tree, ps: Vec<str>) -> u32 { ns_name_of(mut t, .NameFullyQualified, ps) }
+
+priv fn relative(mut t: Tree, ps: Vec<str>) -> u32 { ns_name_of(mut t, .NameRelative, ps) }
+
+priv fn ident(mut t: Tree, v: str) -> u32 {
+    let n = t.mk(.Identifier)
+    t.with_value(n, .Value, v)
+}
+
+priv fn variable(mut t: Tree, v: str) -> u32 {
+    let i = ident(mut t, v)
+    let n = t.mk(.ExprVariable)
+    t.with(n, .Name, i)
+}
+
+priv fn lnumber(mut t: Tree, v: str) -> u32 {
+    let n = t.mk(.ScalarLnumber)
+    t.with_value(n, .Value, v)
+}
+
+priv fn node1(mut t: Tree, k: Kind, f: Field, c: u32) -> u32 {
+    let n = t.mk(k)
+    t.with(n, f, c)
+}
+
+priv fn node2(mut t: Tree, k: Kind, f: Field, c: u32, g: Field, d: u32) -> u32 {
+    let n = t.mk(k)
+    t.set_child(n, f, c)
+    t.with(n, g, d)
+}
+
+priv fn list_node(mut t: Tree, k: Kind, f: Field, move cs: Vec<u32>) -> u32 {
+    let n = t.mk(k)
+    t.with_list(n, f, move cs)
+}
+
+priv fn stmt_list(mut t: Tree, move stmts: Vec<u32>) -> u32 { list_node(mut t, .StmtStmtList, .Stmts, move stmts) }
+
+priv fn use_list(mut t: Tree, ty: Option<str>, move uses: Vec<u32>) -> u32 {
+    let n = list_node(mut t, .StmtUseList, .Uses, move uses)
+    if ty is .Some(v) {
+        let i = ident(mut t, v)
+        t.set_child(n, .Type, i)
+    }
+    n
+}
+
+priv fn use_name(mut t: Tree, u: u32) -> u32 { node1(mut t, .StmtUse, .Uses, u) }
+
+priv fn namespace_stmt(mut t: Tree, ps: Vec<str>) -> u32 {
+    let nm = name(mut t, ps)
+    node1(mut t, .StmtNamespace, .Name, nm)
+}
+
+priv fn parameter(mut t: Tree, ty: u32, var: str) -> u32 {
+    let v = variable(mut t, var)
+    node2(mut t, .Parameter, .Type, ty, .Var, v)
+}
+
+priv fn nullable(mut t: Tree, e: u32) -> u32 { node1(mut t, .Nullable, .Expr, e) }
+
+priv fn static_call(mut t: Tree, class: u32, call: str) -> u32 {
+    let c = ident(mut t, call)
+    node2(mut t, .ExprStaticCall, .Class, class, .Call, c)
+}
+
+priv fn constant(mut t: Tree, nm: str) -> u32 {
+    let i = ident(mut t, nm)
+    let e = lnumber(mut t, "1")
+    node2(mut t, .StmtConstant, .Name, i, .Expr, e)
+}
+
+priv fn stmt_expression(mut t: Tree, e: u32) -> u32 { node1(mut t, .StmtExpression, .Expr, e) }
+
+/// Every resolved node in pre-order as `kind|source name|resolved name`.
+priv fn resolved(t: Tree, a: Attrs, root: u32) -> Vec<str> {
+    let found: Vec<str> = []
+    t.walk(root) { n =>
+        if resolved_name(a, n) is .Some(r) { found.push("${t.kind(n).name()}|${t.to_string(n)}|$r") }
+    }
+    found
+}
+
+priv fn resolve_all(t: Tree, root: u32) -> Vec<str> {
+    let a = resolve_names(t, root)
+    resolved(t, a, root)
+}
+
+test "resolve_static_call" {
+    let t = Tree.new([])
+    let ab = name(mut t, ["A", "B"])
+    let u = use_name(mut t, ab)
+    let ul = use_list(mut t, .None, [u])
+    let bc = name(mut t, ["B", "C"])
+    let sc = static_call(mut t, bc, "foo")
+    let root = stmt_list(mut t, [ul, sc])
+    assert resolve_all(t, root) == ["Name|B\\C|A\\B\\C"]
+}
+
+priv fn use_ab(mut t: Tree) -> u32 {
+    let ab = name(mut t, ["A", "B"])
+    let u = use_name(mut t, ab)
+    use_list(mut t, .None, [u])
+}
+
+test "resolve_static_property_fetch" {
+    let t = Tree.new([])
+    let ul = use_ab(mut t)
+    let bc = name(mut t, ["B", "C"])
+    let p = ident(mut t, "foo")
+    let f = node2(mut t, .ExprStaticPropertyFetch, .Class, bc, .Prop, p)
+    let root = stmt_list(mut t, [ul, f])
+    assert resolve_all(t, root) == ["Name|B\\C|A\\B\\C"]
+}
+
+test "resolve_class_const_fetch" {
+    let t = Tree.new([])
+    let ul = use_ab(mut t)
+    let bc = name(mut t, ["B", "C"])
+    let c = ident(mut t, "FOO")
+    let f = node2(mut t, .ExprClassConstFetch, .Class, bc, .Const, c)
+    let root = stmt_list(mut t, [ul, f])
+    assert resolve_all(t, root) == ["Name|B\\C|A\\B\\C"]
+}
+
+test "resolve_new" {
+    let t = Tree.new([])
+    let ul = use_ab(mut t)
+    let bc = name(mut t, ["B", "C"])
+    let f = node1(mut t, .ExprNew, .Class, bc)
+    let root = stmt_list(mut t, [ul, f])
+    assert resolve_all(t, root) == ["Name|B\\C|A\\B\\C"]
+}
+
+test "resolve_instance_of" {
+    let t = Tree.new([])
+    let ul = use_ab(mut t)
+    let v = variable(mut t, "foo")
+    let bc = name(mut t, ["B", "C"])
+    let f = node2(mut t, .ExprInstanceOf, .Expr, v, .Class, bc)
+    let root = stmt_list(mut t, [ul, f])
+    assert resolve_all(t, root) == ["Name|B\\C|A\\B\\C"]
+}
+
+test "resolve_instance_catch" {
+    let t = Tree.new([])
+    let ab = name(mut t, ["A", "B"])
+    let u1 = use_name(mut t, ab)
+    let de = name(mut t, ["D", "E"])
+    let f = ident(mut t, "F")
+    let u2 = node2(mut t, .StmtUse, .Uses, de, .Alias, f)
+    let ul = use_list(mut t, .None, [u1, u2])
+    let bc = name(mut t, ["B", "C"])
+    let fname = name(mut t, ["F"])
+    let v = variable(mut t, "foo")
+    let c = list_node(mut t, .StmtCatch, .Types, [bc, fname])
+    t.set_child(c, .Var, v)
+    t.set_children(c, .Stmts, [])
+    let tr = list_node(mut t, .StmtTry, .Stmts, [])
+    t.set_children(tr, .Catches, [c])
+    let root = stmt_list(mut t, [ul, tr])
+    assert resolve_all(t, root) == ["Name|B\\C|A\\B\\C", "Name|F|D\\E"]
+}
+
+test "resolve_function_call" {
+    let t = Tree.new([])
+    let ab = name(mut t, ["A", "B"])
+    let u = use_name(mut t, ab)
+    let ul = use_list(mut t, .Some("function"), [u])
+    let b = name(mut t, ["B"])
+    let f = node1(mut t, .ExprFunctionCall, .Function, b)
+    let root = stmt_list(mut t, [ul, f])
+    assert resolve_all(t, root) == ["Name|B|A\\B"]
+}
+
+test "resolve_const_fetch" {
+    let t = Tree.new([])
+    let ab = name(mut t, ["A", "B"])
+    let u = use_name(mut t, ab)
+    let ul = use_list(mut t, .Some("const"), [u])
+    let b = name(mut t, ["B"])
+    let f = node1(mut t, .ExprConstFetch, .Const, b)
+    let root = stmt_list(mut t, [ul, f])
+    assert resolve_all(t, root) == ["Name|B|A\\B"]
+}
+
+test "resolve_group_use" {
+    let t = Tree.new([])
+    let fty = ident(mut t, "Function")
+    let fn_ = name(mut t, ["F"])
+    let u1 = node2(mut t, .StmtUse, .Type, fty, .Uses, fn_)
+    let cty = ident(mut t, "const")
+    let cn = name(mut t, ["C"])
+    let u2 = node2(mut t, .StmtUse, .Type, cty, .Uses, cn)
+    let ab = name(mut t, ["A", "B"])
+    let g1 = list_node(mut t, .StmtGroupUseList, .Uses, [u1, u2])
+    t.set_child(g1, .Prefix, ab)
+    let bd = name(mut t, ["B", "D"])
+    let fty2 = ident(mut t, "Function")
+    let en = name(mut t, ["E"])
+    let u3 = use_name(mut t, en)
+    let g2 = list_node(mut t, .StmtGroupUseList, .Uses, [u3])
+    t.set_child(g2, .Prefix, bd)
+    t.set_child(g2, .Type, fty2)
+    let c = name(mut t, ["C"])
+    let cf = node1(mut t, .ExprConstFetch, .Const, c)
+    let f = name(mut t, ["F"])
+    let fc1 = node1(mut t, .ExprFunctionCall, .Function, f)
+    let e = name(mut t, ["E"])
+    let fc2 = node1(mut t, .ExprFunctionCall, .Function, e)
+    let root = stmt_list(mut t, [g1, g2, cf, fc1, fc2])
+    assert resolve_all(t, root) == ["Name|C|A\\B\\C", "Name|F|A\\B\\F", "Name|E|B\\D\\E"]
+}
+
+test "resolve_trait_use" {
+    let t = Tree.new([])
+    let ul = use_ab(mut t)
+    let b = name(mut t, ["B"])
+    let rb = relative(mut t, ["B"])
+    let fqb = fully_qualified(mut t, ["B"])
+    let foo = ident(mut t, "foo")
+    let fqbc = fully_qualified(mut t, ["B", "C"])
+    let prec = node2(mut t, .StmtTraitUsePrecedence, .Trait, fqb, .Method, foo)
+    t.set_children(prec, .Insteadof, [fqbc])
+    let rbc = relative(mut t, ["B", "C"])
+    let foo2 = ident(mut t, "foo")
+    let bar = ident(mut t, "bar")
+    let alias = node2(mut t, .StmtTraitUseAlias, .Trait, rbc, .Method, foo2)
+    t.set_child(alias, .Alias, bar)
+    let tu1 = list_node(mut t, .StmtTraitUse, .Traits, [b, rb])
+    t.set_children(tu1, .Adaptations, [prec, alias])
+    let d = name(mut t, ["D"])
+    let tu2 = list_node(mut t, .StmtTraitUse, .Traits, [d])
+    let root = stmt_list(mut t, [ul, tu1, tu2])
+    assert resolve_all(t, root) == [
+        "Name|B|A\\B",
+        "NameRelative|B|B",
+        "NameFullyQualified|B|B",
+        "NameFullyQualified|B\\C|B\\C",
+        "NameRelative|B\\C|B\\C",
+        "Name|D|D",
+    ]
+}
+
+test "resolve_class_name" {
+    let t = Tree.new([])
+    let a = ident(mut t, "A")
+    let ab = name(mut t, ["A", "B"])
+    let bc = name(mut t, ["B", "C"])
+    let c = node2(mut t, .StmtClass, .Name, a, .Extends, ab)
+    t.set_children(c, .Implements, [bc])
+    let root = stmt_list(mut t, [c])
+    assert resolve_all(t, root) == ["StmtClass||A", "Name|A\\B|A\\B", "Name|B\\C|B\\C"]
+}
+
+test "resolve_interface_name" {
+    let t = Tree.new([])
+    let a = ident(mut t, "A")
+    let ab = name(mut t, ["A", "B"])
+    let bc = name(mut t, ["B", "C"])
+    let c = node1(mut t, .StmtInterface, .Name, a)
+    t.set_children(c, .Extends, [ab, bc])
+    let root = stmt_list(mut t, [c])
+    assert resolve_all(t, root) == ["StmtInterface||A", "Name|A\\B|A\\B", "Name|B\\C|B\\C"]
+}
+
+test "resolve_trait_name" {
+    let t = Tree.new([])
+    let a = ident(mut t, "A")
+    let c = node1(mut t, .StmtTrait, .Name, a)
+    t.set_children(c, .Stmts, [])
+    let root = stmt_list(mut t, [c])
+    assert resolve_all(t, root) == ["StmtTrait||A"]
+}
+
+/// A function-like node of `kind` with a parameter typed `A\B` and return type `?B\C`.
+priv fn typed_function(mut t: Tree, k: Kind) -> u32 {
+    let ab = name(mut t, ["A", "B"])
+    let p = parameter(mut t, ab, "foo")
+    let bc = name(mut t, ["B", "C"])
+    let rt = nullable(mut t, bc)
+    let f = list_node(mut t, k, .Params, [p])
+    t.set_child(f, .ReturnType, rt)
+    f
+}
+
+test "resolve_function_name" {
+    let t = Tree.new([])
+    let f = typed_function(mut t, .StmtFunction)
+    let a = ident(mut t, "A")
+    t.set_child(f, .Name, a)
+    t.set_children(f, .Stmts, [])
+    let root = stmt_list(mut t, [f])
+    assert resolve_all(t, root) == ["StmtFunction||A", "Name|A\\B|A\\B", "Name|B\\C|B\\C"]
+}
+
+test "resolve_method_name" {
+    let t = Tree.new([])
+    let f = typed_function(mut t, .StmtClassMethod)
+    let a = ident(mut t, "A")
+    t.set_child(f, .Name, a)
+    let body = stmt_list(mut t, [])
+    t.set_child(f, .Stmt, body)
+    assert resolve_all(t, f) == ["Name|A\\B|A\\B", "Name|B\\C|B\\C"]
+}
+
+test "resolve_closure_name" {
+    let t = Tree.new([])
+    let f = typed_function(mut t, .ExprClosure)
+    t.set_children(f, .Stmts, [])
+    assert resolve_all(t, f) == ["Name|A\\B|A\\B", "Name|B\\C|B\\C"]
+}
+
+test "resolve_arrow_function_name" {
+    let t = Tree.new([])
+    let f = typed_function(mut t, .ExprArrowFunction)
+    let v = variable(mut t, "foo")
+    t.set_child(f, .Expr, v)
+    assert resolve_all(t, f) == ["Name|A\\B|A\\B", "Name|B\\C|B\\C"]
+}
+
+test "resolve_constants_name" {
+    let t = Tree.new([])
+    let ns = namespace_stmt(mut t, ["A", "B"])
+    let b = constant(mut t, "B")
+    let c = constant(mut t, "C")
+    let cl = list_node(mut t, .StmtConstList, .Consts, [b, c])
+    let root = stmt_list(mut t, [ns, cl])
+    assert resolve_all(t, root) == ["StmtConstant||A\\B\\B", "StmtConstant||A\\B\\C"]
+}
+
+test "resolve_namespaces" {
+    let t = Tree.new([])
+    let ns = namespace_stmt(mut t, ["A", "B"])
+    let b = constant(mut t, "B")
+    let c = constant(mut t, "C")
+    let cl = list_node(mut t, .StmtConstList, .Consts, [b, c])
+    let fg = name(mut t, ["F", "G"])
+    let sc = static_call(mut t, fg, "foo")
+    let ns2 = list_node(mut t, .StmtNamespace, .Stmts, [])
+    let ac = name(mut t, ["A", "C"])
+    let u = use_name(mut t, ac)
+    let ul = use_list(mut t, .None, [u])
+    let ce = relative(mut t, ["C", "E"])
+    let sc2 = static_call(mut t, ce, "foo")
+    let cf = name(mut t, ["C", "F"])
+    let sc3 = static_call(mut t, cf, "foo")
+    let cd = name(mut t, ["C", "D"])
+    let ns3 = list_node(mut t, .StmtNamespace, .Stmts, [ul, sc2, sc3])
+    t.set_child(ns3, .Name, cd)
+    let root = stmt_list(mut t, [ns, cl, sc, ns2, ns3])
+    assert resolve_all(t, root) == [
+        "StmtConstant||A\\B\\B",
+        "StmtConstant||A\\B\\C",
+        "Name|F\\G|A\\B\\F\\G",
+        "NameRelative|C\\E|C\\D\\C\\E",
+        "Name|C\\F|A\\C\\F",
+    ]
+}
+
+test "resolve_static_call_dinamic_class_name" {
+    let t = Tree.new([])
+    let v = variable(mut t, "foo")
+    let sc = static_call(mut t, v, "foo")
+    let root = stmt_list(mut t, [sc])
+    assert resolve_all(t, root).is_empty()
+}
+
+priv fn const_fetch_stmt(mut t: Tree, v: str) -> u32 {
+    let n = name(mut t, [v.clone()])
+    let f = node1(mut t, .ExprConstFetch, .Const, n)
+    stmt_expression(mut t, f)
+}
+
+test "do_not_resolve_reserved_constants" {
+    let t = Tree.new([])
+    let ns = namespace_stmt(mut t, ["Foo"])
+    let a = const_fetch_stmt(mut t, "True")
+    let b = const_fetch_stmt(mut t, "False")
+    let c = const_fetch_stmt(mut t, "NULL")
+    let root = stmt_list(mut t, [ns, a, b, c])
+    assert resolve_all(t, root) == ["Name|True|true", "Name|False|false", "Name|NULL|null"]
+}
+
+test "do_not_resolve_reserved_names" {
+    let t = Tree.new([])
+    let ns = namespace_stmt(mut t, ["Foo"])
+    let params: Vec<u32> = []
+    let types = ["int", "float", "bool", "string", "void", "iterable", "object"]
+    let vars = ["Int", "Float", "Bool", "String", "Void", "Iterable", "Object"]
+    for i in 0..types.len() {
+        let ty = name(mut t, [types[i].clone()])
+        params.push(parameter(mut t, ty, vars[i]))
+    }
+    let bar = ident(mut t, "bar")
+    let f = list_node(mut t, .StmtFunction, .Params, move params)
+    t.set_child(f, .Name, bar)
+    let root = stmt_list(mut t, [ns, f])
+    assert resolve_all(t, root) == [
+        "StmtFunction||Foo\\bar",
+        "Name|int|int",
+        "Name|float|float",
+        "Name|bool|bool",
+        "Name|string|string",
+        "Name|void|void",
+        "Name|iterable|iterable",
+        "Name|object|object",
+    ]
+}
+
+test "do_not_resolve_reserved_special_names" {
+    let t = Tree.new([])
+    let ns = namespace_stmt(mut t, ["Foo"])
+    let stmts: Vec<u32> = []
+    for v in ["Self", "Static", "Parent"] {
+        let n = name(mut t, [v.clone()])
+        let sc = static_call(mut t, n, "func")
+        stmts.push(stmt_expression(mut t, sc))
+    }
+    let bar = ident(mut t, "Bar")
+    let c = list_node(mut t, .StmtClass, .Stmts, move stmts)
+    t.set_child(c, .Name, bar)
+    let root = stmt_list(mut t, [ns, c])
+    assert resolve_all(t, root) == ["StmtClass||Foo\\Bar", "Name|Self|self", "Name|Static|static", "Name|Parent|parent"]
+}
+
+test "resolve_property_type_name" {
+    let t = Tree.new([])
+    let ns = namespace_stmt(mut t, ["Foo"])
+    let n1 = name(mut t, ["A", "B"])
+    let p1 = node1(mut t, .StmtPropertyList, .Type, n1)
+    let n2 = relative(mut t, ["A", "B"])
+    let p2 = node1(mut t, .StmtPropertyList, .Type, n2)
+    let n3 = fully_qualified(mut t, ["A", "B"])
+    let p3 = node1(mut t, .StmtPropertyList, .Type, n3)
+    let bar = ident(mut t, "Bar")
+    let c = list_node(mut t, .StmtClass, .Stmts, [p1, p2, p3])
+    t.set_child(c, .Name, bar)
+    let root = stmt_list(mut t, [ns, c])
+    assert resolve_all(t, root) == [
+        "StmtClass||Foo\\Bar",
+        "Name|A\\B|Foo\\A\\B",
+        "NameRelative|A\\B|Foo\\A\\B",
+        "NameFullyQualified|A\\B|A\\B",
+    ]
+}
+
+// The parser emits a NameRelative for the common unqualified `use App\Mailer;`;
+// the alias must still be registered from it.
+test "resolve_use_with_relative_name" {
+    let t = Tree.new([])
+    let am = relative(mut t, ["App", "Mailer"])
+    let u = use_name(mut t, am)
+    let ul = use_list(mut t, .None, [u])
+    let m = name(mut t, ["Mailer"])
+    let sc = static_call(mut t, m, "send")
+    let root = stmt_list(mut t, [ul, sc])
+    assert resolve_all(t, root) == ["Name|Mailer|App\\Mailer"]
+}
+
+priv struct Resolved {
+    r: ParseResult
+    attrs: Attrs
+}
+
+priv fn parse_resolved(src: str, version: Version) -> Resolved {
+    let r = parse(std.bytes.of_str(src), version)
+    let attrs = resolve_names(r.tree, r.root ?? 0)
+    Resolved { r, attrs }
+}
+
+test "resolve_attribute_name" {
+    let p = parse_resolved("<?php\nnamespace App;\nuse App\\Attribute\\AsThing;\n#[AsThing]\nfinal class Controller\n{\n}\n", Version.new(8, 4))
+    let t = p.r.tree
+    let attributes: Vec<u32> = []
+    t.walk(p.r.root ?? 0) { n =>
+        if t.kind(n) == .Attribute { attributes.push(n) }
+    }
+    assert attributes.len() == 1
+    let nm = t.child(attributes[0], .Name) ?? 0
+    assert resolved_name(p.attrs, nm) == .Some("App\\Attribute\\AsThing")
+}
+
+/// Sorted resolved names of every Name node in `src`.
+priv fn resolve_type_names(src: str, version: Version) -> Vec<str> {
+    let p = parse_resolved(src, version)
+    let t = p.r.tree
+    let names: Vec<str> = []
+    t.walk(p.r.root ?? 0) { n =>
+        if t.kind(n) == .Name && resolved_name(p.attrs, n) is .Some(r) { names.push(r) }
+    }
+    names.sort()
+    names
+}
+
+test "do_not_resolve_builtin_type_in_param" {
+    let got = resolve_type_names("<?php\nnamespace App;\nfunction run(null $$a, false $$b, true $$c, mixed $$d) {}\n", Version.new(8, 4))
+    assert got == ["false", "mixed", "null", "true"]
+}
+
+test "do_not_resolve_builtin_type_in_return" {
+    let got = resolve_type_names("<?php\nnamespace App;\nfunction first(): null {}\nfunction second(): false {}\nfunction third(): true {}\nfunction fourth(): mixed {}\nfunction fifth(): never {}\n", Version.new(8, 4))
+    assert got == ["false", "mixed", "never", "null", "true"]
+}
+
+test "do_not_resolve_builtin_type_in_property" {
+    let got = resolve_type_names("<?php\nnamespace App;\nfinal class Holder\n{\n    public null $$a;\n    public false $$b;\n    public true $$c;\n    public mixed $$d;\n}\n", Version.new(8, 4))
+    assert got == ["false", "mixed", "null", "true"]
+}
+
+test "do_not_resolve_builtin_type_in_union_and_nullable" {
+    let got = resolve_type_names("<?php\nnamespace App;\nfinal class Holder\n{\n    public function run(Item|NULL $$item, ?Mixed $$value): Item|False {}\n}\n", Version.new(8, 4))
+    assert got == ["App\\Item", "App\\Item", "false", "mixed", "null"]
+}
+
+test "resolve_class_named_like_builtin_type" {
+    let got = resolve_type_names("<?php\nnamespace App;\nfunction run(Nullable $$a, Mixedness $$b): Never\\Type {}\n", Version.new(8, 4))
+    assert got == ["App\\Mixedness", "App\\Never\\Type", "App\\Nullable"]
+}
+
+// Rust parses this as PHP 7.4; the Blood port has only the PHP 8 grammar, which accepts it too.
+test "resolve_mixed_and_never_as_class_outside_type_position" {
+    let got = resolve_type_names("<?php\nnamespace App;\nclass Mixed {}\nclass Never {}\nclass Child extends Mixed {}\nfunction run($$value) {\n    new Never();\n    return $$value instanceof Mixed;\n}\n", Version.new(8, 0))
+    assert got == ["App\\Mixed", "App\\Mixed", "App\\Never"]
+}

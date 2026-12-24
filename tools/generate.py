@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate Blood tables from php-parser-in-rust: token ids, node kinds and fields, the dumper, Go printable runes."""
+"""Generate Blood tables from php-parser-in-rust: token ids, node kinds and fields, the dumper, child fields, Go printable runes."""
 import re
 import sys
 from pathlib import Path
@@ -52,6 +52,23 @@ for k, fs in kinds:
     lines.append("        },\n")
 lines.append("    }\n}\n")
 (out / "kinds.blood").write_text("".join(lines))
+
+# child fields of each node kind, in traverser order
+walk = (rust / "visitor/walk.rs").read_text()
+walk = walk[walk.index("pub fn for_each_child"):walk.index("pub fn walk")]
+go_name = {}
+for block in re.finditer(r"Node::(\w+)\(n\) => \{(.*?)\n            \}", dumper, re.S):
+    for go, f in re.findall(r'self\.dump_vertex(?:_list)?\("(\w+)",\s*(?:&)?n\.(?:r#)?(\w+)', block.group(2)):
+        go_name[(block.group(1), f)] = go
+lines = [HEADER, "/// Push the direct children of node `n` onto `out`, in traverser order.\n"]
+lines.append("pub fn Tree.push_children(t: Tree, n: u32, mut out: Vec<u32>) {\n    match t.kind(n) {\n")
+for kind, body in re.findall(r"Node::(\w+)\(n\) => \{(.*?)\n        \}", walk, re.S):
+    lines.append(f"        .{kind} => {{\n")
+    for f in re.findall(r"n\.(?:r#)?(\w+)", body):
+        lines.append(f"            t.push_field(n, .{go_name[(kind, f)]}, mut out)\n")
+    lines.append("        },\n")
+lines.append("        _ => {},\n    }\n}\n")
+(out / "children.blood").write_text("".join(lines))
 
 # Go strconv.IsPrint ranges
 printable = re.findall(r"\((0x[0-9a-f]+), (0x[0-9a-f]+)\)", (rust / "visitor/go_printable.rs").read_text())

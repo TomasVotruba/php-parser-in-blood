@@ -1,0 +1,56 @@
+// Port of php-parser-in-rust tests/ast.rs.
+namespace php_parser
+
+test "attribute_bag_set_get" {
+    let bag = Attrs.new()
+    assert bag.get(0, "type").is_none()
+    bag.set(0, "type", "User")
+    assert bag.get(0, "type") == .Some("User")
+    bag.set(0, "type", "Admin")
+    assert bag.get(0, "type") == .Some("Admin")
+}
+
+test "node_carries_attributes" {
+    let t = Tree.new([])
+    let n = t.mk(.ExprVariable)
+    let m = t.mk(.ExprVariable)
+    let bag = Attrs.new()
+    bag.set(n, "type", "string")
+    assert bag.get(n, "type") == .Some("string")
+    assert bag.get(m, "type").is_none()
+}
+
+priv fn ast_name(mut t: Tree, k: Kind, ps: Vec<str>) -> u32 {
+    let parts: Vec<u32> = []
+    for p in ps {
+        let n = t.mk(.NamePart)
+        parts.push(t.with_value(n, .Value, p))
+    }
+    let n = t.mk(k)
+    t.with_list(n, .Parts, move parts)
+}
+
+test "to_string_of_names" {
+    let t = Tree.new([])
+    let name = ast_name(mut t, .Name, ["App", "Entity", "User"])
+    assert t.to_string(name) == "App\\Entity\\User"
+    let fq = ast_name(mut t, .NameFullyQualified, ["App", "User"])
+    assert t.to_string(fq) == "App\\User"
+    let part = t.mk(.NamePart)
+    t.with_value(part, .Value, "User")
+    assert t.to_string(part) == "User"
+    let id = t.mk(.Identifier)
+    t.with_value(id, .Value, "string")
+    assert t.to_string(id) == "string"
+    let root = t.mk(.Root)
+    assert t.to_string(root) == ""
+}
+
+test "is_reserved_type_matches_keywords" {
+    for r in ["int", "STRING", "Bool", "void", "iterable", "self", "static", "mixed", "never"] {
+        assert is_reserved_type(r)
+    }
+    for c in ["App\\User", "Closure", "Iterator", "Stringable"] {
+        assert !is_reserved_type(c)
+    }
+}
