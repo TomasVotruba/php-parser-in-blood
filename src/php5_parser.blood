@@ -1,0 +1,306 @@
+// PHP 5 parser: recursive descent for statements and precedence climbing for
+// expressions, building the same tree as the Go goyacc grammar. Input with syntax
+// errors is parsed again following the Go parser's error recovery, which the
+// recognizer replays from the Go parse tables.
+// Port of php-parser-in-rust `src/php5/mod.rs` and `src/php5/parser.rs`.
+namespace php_parser
+
+/// Parse `src` with the php5 grammar.
+pub fn php5_parse(move src: Vec<u8>, version: Version) -> ParseResult {
+    let p = P5.new(move src, version, .None)
+    let ok: Option<u32> = try {
+        let root = p.parse_root()?
+        .Some(root)
+    } catch { P5Err { .. } => .None }
+    if ok is .Some(root) {
+        let semantic = std.mem.take(mut p.semantic)
+        let lexer_errors = std.mem.take(mut p.lexer.errors)
+        let errors = if semantic.is_empty() { lexer_errors } else { p5_merge_lexer(move lexer_errors, move semantic) }
+        let tree = std.mem.replace(mut p.t, Tree.new([]))
+        return ParseResult { tree, root: .Some(root), errors }
+    }
+    let guide = p5_recognize(p.t.src.clone(), version)
+    if guide.aborted {
+        let out: Vec<ParseError> = []
+        for e in move std.mem.take(mut guide.errors) { out.push(move e.err) }
+        let tree = std.mem.replace(mut p.t, Tree.new([]))
+        return ParseResult { tree, root: .None, errors: out }
+    }
+    let errors = std.mem.take(mut guide.errors)
+    let q = P5.new(std.mem.take(mut p.t.src), version, .Some(move guide))
+    let root: Option<u32> = try {
+        let r = q.parse_root()?
+        .Some(r)
+    } catch { P5Err { .. } => .None }
+    let semantic = std.mem.take(mut q.semantic)
+    let merged: Vec<ParseError> = []
+    let si: u64 = 0
+    for e in move errors {
+        while si < semantic.len() && semantic[si].idx <= e.idx {
+            merged.push(semantic[si].err.clone())
+            si += 1
+        }
+        merged.push(move e.err)
+    }
+    while si < semantic.len() {
+        merged.push(semantic[si].err.clone())
+        si += 1
+    }
+    let tree = std.mem.replace(mut q.t, Tree.new([]))
+    ParseResult { tree, root, errors: merged }
+}
+
+/// Insert action errors among lexer errors at the count recorded with them.
+priv fn p5_merge_lexer(move lexer: Vec<ParseError>, move semantic: Vec<P5Semantic>) -> Vec<ParseError> {
+    let merged: Vec<ParseError> = []
+    let si: u64 = 0
+    let i: u64 = 0
+    for e in move lexer {
+        while si < semantic.len() && semantic[si].count <= i {
+            merged.push(semantic[si].err.clone())
+            si += 1
+        }
+        merged.push(move e)
+        i += 1
+    }
+    while si < semantic.len() {
+        merged.push(semantic[si].err.clone())
+        si += 1
+    }
+    merged
+}
+
+/// Token id shown in place of a token at which the Go parser reports an error,
+/// so that no rule matches it.
+pub const P5_SENTINEL: i32 = -1
+
+/// A syntax error unwinding to the statement list that recovers from it.
+@derive(Copy)
+pub struct P5Err {
+    pub code: u8 = 0
+}
+
+/// An error raised by a grammar action, with the number of lexer errors and the
+/// token index at that point.
+pub struct P5Semantic {
+    pub count: u64
+    pub idx: u32
+    pub err: ParseError
+}
+
+/// Where the Go parser reports an error, and how many statement-list states are
+/// left on its stack after recovery.
+@derive(Copy)
+pub struct P5Point {
+    pub idx: u32
+    pub depth: u32
+}
+
+/// A lexer or syntax error with the token index it was reported at.
+pub struct P5IndexedError {
+    pub idx: u32
+    pub err: ParseError
+}
+
+/// What the Go parser does with erroneous input.
+pub struct P5Guide {
+    pub points: Vec<P5Point> = []
+    /// Token indexes discarded during recovery.
+    pub discards: Vec<u32> = []
+    pub errors: Vec<P5IndexedError> = []
+    /// The parser gave up: Go returns no root node.
+    pub aborted: bool = false
+}
+
+/// Go `ParserSeparatedList`: empty Vecs stand for nil.
+pub struct P5SepList {
+    pub items: Vec<u32> = []
+    pub seps: Vec<u32> = []
+}
+
+pub fn P5SepList.one(x: u32) -> P5SepList { P5SepList { items: [x] } }
+
+pub fn P5SepList.push(mut l: P5SepList, sep: u32, x: u32) {
+    l.seps.push(sep)
+    l.items.push(x)
+}
+
+/// Go `ArgumentList`.
+pub struct P5ArgList {
+    pub pos: Option<Pos> = .None
+    pub open: Option<u32> = .None
+    pub args: Option<Vec<u32>> = .None
+    pub seps: Option<Vec<u32>> = .None
+    pub close: Option<u32> = .None
+}
+
+pub struct P5 {
+    pub t: Tree
+    pub lexer: Lexer
+    /// Current lookahead token.
+    pub tok: u32 = 0
+    /// Id of the current token as the grammar sees it: `P5_SENTINEL` at a token
+    /// where the Go parser detects an error.
+    pub cur: i32 = 0
+    /// Index of the current token in the token stream.
+    pub idx: u32 = 0
+    pub has_guide: bool = false
+    pub guide: P5Guide = P5Guide {}
+    pub next_point: u64 = 0
+    pub next_discard: u64 = 0
+    /// Number of statement-list states the Go parser would have on its stack.
+    pub depth: u32 = 0
+    /// Statement-list depth the error being propagated recovers at.
+    pub target: u32 = 0
+    pub has_last_recovery: bool = false
+    pub last_recovery: u32 = 0
+    pub semantic: Vec<P5Semantic> = []
+}
+
+pub fn P5.new(move src: Vec<u8>, version: Version, move guide: Option<P5Guide>) -> P5 {
+    let t = Tree.new(move src)
+    let lexer = Lexer.legacy(t, version)
+    let has_guide = guide.is_some()
+    let p = P5 { t, lexer, has_guide, guide: guide.unwrap_or(P5Guide {}) }
+    p.tok = p.lexer.lex(mut p.t)
+    p.cur = p.t.tok_id(p.tok)
+    p.mark_point()
+    p
+}
+
+priv fn P5.mark_point(mut p: P5) {
+    if !p.has_guide { return }
+    while p.next_point < p.guide.points.len() {
+        let idx = p.guide.points[p.next_point].idx
+        if idx < p.idx {
+            p.next_point += 1
+        } else {
+            if idx == p.idx { p.cur = P5_SENTINEL }
+            return
+        }
+    }
+}
+
+/// Consume the current token.
+pub fn P5.bump(mut p: P5) -> u32 {
+    let next = p.lexer.lex(mut p.t)
+    let tok = p.tok
+    p.tok = next
+    p.idx += 1
+    p.cur = p.t.tok_id(next)
+    if p.has_guide { p.mark_point() }
+    tok
+}
+
+/// Consume the current token if it is `id`.
+pub fn P5.eat(mut p: P5, id: i32) -> Option<u32> {
+    if p.cur == id { .Some(p.bump()) } else { .None }
+}
+
+pub fn P5.expect(mut p: P5, id: i32) -> u32 fails { P5Err } {
+    if p.cur != id { fail p.error() }
+    p.bump()
+}
+
+/// Raise a syntax error at the current token: `fail p.error()`.
+pub fn P5.error(mut p: P5) -> P5Err {
+    p.target = if p.has_guide && p.cur == P5_SENTINEL { p.guide.points[p.next_point].depth } else { p.depth }
+    P5Err {}
+}
+
+/// Record an error raised by a grammar action.
+pub fn P5.semantic_error(mut p: P5, msg: str, pos: Option<Pos>) {
+    let err = ParseError { msg: msg.clone(), has_pos: pos.is_some(), pos: pos ?? Pos {} }
+    p.semantic.push(P5Semantic { count: p.lexer.errors.len(), idx: p.idx, err })
+}
+
+/// Recover from a syntax error in the statement list at `depth` like the Go
+/// parser: false when the error belongs to an enclosing list.
+pub fn P5.recover(mut p: P5, depth: u32) -> bool {
+    if !p.has_guide || p.target < depth { return false }
+    if p.cur == P5_SENTINEL {
+        p.next_point += 1
+        p.cur = p.t.tok_id(p.tok)
+    } else if p.has_last_recovery && p.last_recovery == p.idx {
+        // The Go parser saw no error here; skip a token to make progress.
+        if p.cur == EOF { return false }
+        p.bump()
+    }
+    p.has_last_recovery = true
+    p.last_recovery = p.idx
+    while p.next_discard < p.guide.discards.len() {
+        let idx = p.guide.discards[p.next_discard]
+        if idx < p.idx {
+            p.next_discard += 1
+        } else if idx == p.idx {
+            p.next_discard += 1
+            p.bump()
+        } else {
+            return true
+        }
+    }
+    true
+}
+
+// ---- positions ----
+
+/// Position of token `tok`, `.None` when it has none.
+pub fn P5.tp(p: P5, tok: u32) -> Option<Pos> { p.t.tpos(tok) }
+
+/// Position of node `n`.
+pub fn P5.np(p: P5, n: u32) -> Option<Pos> { p.t.pos(n) }
+
+/// Position of the first node of `xs`, `.None` when it is empty.
+pub fn P5.first_pos(p: P5, xs: Vec<u32>) -> Option<Pos> { p.t.vec_first(xs) }
+
+/// Position of the last node of `xs`, `.None` when it is empty.
+pub fn P5.last_pos(p: P5, xs: Vec<u32>) -> Option<Pos> { p.t.vec_last(xs) }
+
+/// Identifier node holding `tok`.
+pub fn P5.ident(mut p: P5, tok: u32) -> u32 {
+    let n = p.t.node(.Identifier, join(p.tp(tok), p.tp(tok)))
+    p.t.set_value(n, .Value, tok)
+    p.t.set_tok(n, .IdentifierTkn, tok)
+    n
+}
+
+/// Set an optional node list field: `.None` leaves it unset (Go nil).
+pub fn Tree.set_children_opt(mut t: Tree, n: u32, f: Field, move v: Option<Vec<u32>>) {
+    if v is .Some(xs) { t.set_children(n, f, xs.clone()) }
+}
+
+/// Set an optional token list field: `.None` leaves it unset (Go nil).
+pub fn Tree.set_toks_opt(mut t: Tree, n: u32, f: Field, move v: Option<Vec<u32>>) {
+    if v is .Some(xs) { t.set_toks(n, f, xs.clone()) }
+}
+
+/// Go `strconv.Atoi` success on the text of token `tok`.
+pub fn P5.atoi_ok(p: P5, tok: u32) -> bool {
+    let x = p.t.tok(tok)
+    atoi(p.t.src[x.value_start.to_u64()..x.value_end.to_u64()])
+}
+
+/// A parsed operand and whether it is a `variable` in the grammar's sense,
+/// which may be assigned to or incremented.
+@derive(Copy)
+pub struct P5Operand {
+    pub node: u32
+    pub is_var: bool
+}
+
+@derive(Copy, Eq)
+pub enum P5Assoc {
+    Left
+    Right
+    /// Non-associative: a second operator of the same level is an error.
+    Chain
+    Ternary
+    InstanceOf
+}
+
+/// Precedence and associativity of a binary operator; `prec` 0 for none.
+@derive(Copy)
+pub struct P5BinOp {
+    pub prec: u8
+    pub assoc: P5Assoc
+}

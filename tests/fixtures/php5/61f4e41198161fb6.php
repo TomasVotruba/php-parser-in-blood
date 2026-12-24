@@ -1,0 +1,1 @@
+<? if ($a) {} elseif ($b) {} else if ($c) {} else {}

@@ -1,0 +1,97 @@
+&ast.Root{
+	Position: &position.Position{
+		StartLine: 1,
+		EndLine:   1,
+		StartPos:  3,
+		EndPos:    7,
+	},
+	Stmts: []ast.Vertex{
+		&ast.StmtExpression{
+			Position: &position.Position{
+				StartLine: 1,
+				EndLine:   1,
+				StartPos:  3,
+				EndPos:    7,
+			},
+			Expr: &ast.ExprBitwiseNot{
+				Position: &position.Position{
+					StartLine: 1,
+					EndLine:   1,
+					StartPos:  3,
+					EndPos:    6,
+				},
+				TildaTkn: &token.Token{
+					ID: token.ID(126),
+					Value: []byte("~"),
+					Position: &position.Position{
+						StartLine: 1,
+						EndLine:   1,
+						StartPos:  3,
+						EndPos:    4,
+					},
+					FreeFloating: []*token.Token{
+						{
+							ID: token.T_OPEN_TAG,
+							Value: []byte("<?"),
+							Position: &position.Position{
+								StartLine: 1,
+								EndLine:   1,
+								StartPos:  0,
+								EndPos:    2,
+							},
+						},
+						{
+							ID: token.T_WHITESPACE,
+							Value: []byte(" "),
+							Position: &position.Position{
+								StartLine: 1,
+								EndLine:   1,
+								StartPos:  2,
+								EndPos:    3,
+							},
+						},
+					},
+				},
+				Expr: &ast.ExprVariable{
+					Position: &position.Position{
+						StartLine: 1,
+						EndLine:   1,
+						StartPos:  4,
+						EndPos:    6,
+					},
+					Name: &ast.Identifier{
+						Position: &position.Position{
+							StartLine: 1,
+							EndLine:   1,
+							StartPos:  4,
+							EndPos:    6,
+						},
+						IdentifierTkn: &token.Token{
+							ID: token.T_VARIABLE,
+							Value: []byte("$a"),
+							Position: &position.Position{
+								StartLine: 1,
+								EndLine:   1,
+								StartPos:  4,
+								EndPos:    6,
+							},
+						},
+						Value: []byte("$a"),
+					},
+				},
+			},
+			SemiColonTkn: &token.Token{
+				ID: token.ID(59),
+				Value: []byte(";"),
+				Position: &position.Position{
+					StartLine: 1,
+					EndLine:   1,
+					StartPos:  6,
+					EndPos:    7,
+				},
+			},
+		},
+	},
+	EndTkn: &token.Token{
+	},
+},

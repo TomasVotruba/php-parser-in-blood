@@ -1,0 +1,130 @@
+&ast.Root{
+	Position: &position.Position{
+		StartLine: 2,
+		EndLine:   2,
+		StartPos:  7,
+		EndPos:    28,
+	},
+	Stmts: []ast.Vertex{
+		&ast.StmtHaltCompiler{
+			Position: &position.Position{
+				StartLine: 2,
+				EndLine:   2,
+				StartPos:  7,
+				EndPos:    28,
+			},
+			HaltCompilerTkn: &token.Token{
+				ID: token.T_HALT_COMPILER,
+				Value: []byte("__halt_compiler"),
+				Position: &position.Position{
+					StartLine: 2,
+					EndLine:   2,
+					StartPos:  7,
+					EndPos:    22,
+				},
+				FreeFloating: []*token.Token{
+					{
+						ID: token.T_OPEN_TAG,
+						Value: []byte("<?php"),
+						Position: &position.Position{
+							StartLine: 1,
+							EndLine:   1,
+							StartPos:  0,
+							EndPos:    5,
+						},
+					},
+					{
+						ID: token.T_WHITESPACE,
+						Value: []byte("\n\t"),
+						Position: &position.Position{
+							StartLine: 1,
+							EndLine:   2,
+							StartPos:  5,
+							EndPos:    7,
+						},
+					},
+				},
+			},
+			OpenParenthesisTkn: &token.Token{
+				ID: token.ID(40),
+				Value: []byte("("),
+				Position: &position.Position{
+					StartLine: 2,
+					EndLine:   2,
+					StartPos:  23,
+					EndPos:    24,
+				},
+				FreeFloating: []*token.Token{
+					{
+						ID: token.T_WHITESPACE,
+						Value: []byte(" "),
+						Position: &position.Position{
+							StartLine: 2,
+							EndLine:   2,
+							StartPos:  22,
+							EndPos:    23,
+						},
+					},
+				},
+			},
+			CloseParenthesisTkn: &token.Token{
+				ID: token.ID(41),
+				Value: []byte(")"),
+				Position: &position.Position{
+					StartLine: 2,
+					EndLine:   2,
+					StartPos:  25,
+					EndPos:    26,
+				},
+				FreeFloating: []*token.Token{
+					{
+						ID: token.T_WHITESPACE,
+						Value: []byte(" "),
+						Position: &position.Position{
+							StartLine: 2,
+							EndLine:   2,
+							StartPos:  24,
+							EndPos:    25,
+						},
+					},
+				},
+			},
+			SemiColonTkn: &token.Token{
+				ID: token.ID(59),
+				Value: []byte(";"),
+				Position: &position.Position{
+					StartLine: 2,
+					EndLine:   2,
+					StartPos:  27,
+					EndPos:    28,
+				},
+				FreeFloating: []*token.Token{
+					{
+						ID: token.T_WHITESPACE,
+						Value: []byte(" "),
+						Position: &position.Position{
+							StartLine: 2,
+							EndLine:   2,
+							StartPos:  26,
+							EndPos:    27,
+						},
+					},
+				},
+			},
+		},
+	},
+	EndTkn: &token.Token{
+		FreeFloating: []*token.Token{
+			{
+				ID: token.T_HALT_COMPILER,
+				Value: []byte("\n\tthis text is ignored by parser\n\t"),
+				Position: &position.Position{
+					StartLine: 2,
+					EndLine:   4,
+					StartPos:  28,
+					EndPos:    62,
+				},
+			},
+		},
+	},
+},

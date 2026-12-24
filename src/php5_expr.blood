@@ -1,0 +1,1426 @@
+// Expressions: precedence climbing over the yacc operator table, and the PHP 5
+// `variable` grammar with its dereference chains.
+// Port of php-parser-in-rust `src/php5/expr.rs`.
+namespace php_parser
+
+/// Precedence of a binary operator token, from the `%left`/`%right` table.
+pub fn p5_binary_op(id: i32) -> P5BinOp {
+    match id {
+        T_LOGICAL_OR => P5BinOp { prec: 3, assoc: .Left },
+        T_LOGICAL_XOR => P5BinOp { prec: 4, assoc: .Left },
+        T_LOGICAL_AND => P5BinOp { prec: 5, assoc: .Left },
+        QUESTION => P5BinOp { prec: 9, assoc: .Ternary },
+        T_BOOLEAN_OR => P5BinOp { prec: 10, assoc: .Left },
+        T_BOOLEAN_AND => P5BinOp { prec: 11, assoc: .Left },
+        PIPE => P5BinOp { prec: 12, assoc: .Left },
+        CARET => P5BinOp { prec: 13, assoc: .Left },
+        AMP => P5BinOp { prec: 14, assoc: .Left },
+        T_IS_EQUAL | T_IS_NOT_EQUAL | T_IS_IDENTICAL | T_IS_NOT_IDENTICAL => P5BinOp { prec: 15, assoc: .Chain },
+        LT | GT | T_IS_SMALLER_OR_EQUAL | T_IS_GREATER_OR_EQUAL => P5BinOp { prec: 16, assoc: .Chain },
+        T_SL | T_SR => P5BinOp { prec: 17, assoc: .Left },
+        PLUS | MINUS | DOT => P5BinOp { prec: 18, assoc: .Left },
+        STAR | SLASH | PERCENT => P5BinOp { prec: 19, assoc: .Left },
+        T_INSTANCEOF => P5BinOp { prec: 21, assoc: .InstanceOf },
+        T_POW => P5BinOp { prec: 23, assoc: .Right },
+        _ => P5BinOp { prec: 0, assoc: .Left },
+    }
+}
+
+/// Node kind of binary operator token `id`.
+priv fn p5_binary_kind(id: i32) -> Kind {
+    match id {
+        T_LOGICAL_OR => .ExprBinaryLogicalOr,
+        T_LOGICAL_XOR => .ExprBinaryLogicalXor,
+        T_LOGICAL_AND => .ExprBinaryLogicalAnd,
+        T_BOOLEAN_OR => .ExprBinaryBooleanOr,
+        T_BOOLEAN_AND => .ExprBinaryBooleanAnd,
+        PIPE => .ExprBinaryBitwiseOr,
+        CARET => .ExprBinaryBitwiseXor,
+        AMP => .ExprBinaryBitwiseAnd,
+        T_IS_EQUAL => .ExprBinaryEqual,
+        T_IS_NOT_EQUAL => .ExprBinaryNotEqual,
+        T_IS_IDENTICAL => .ExprBinaryIdentical,
+        T_IS_NOT_IDENTICAL => .ExprBinaryNotIdentical,
+        LT => .ExprBinarySmaller,
+        GT => .ExprBinaryGreater,
+        T_IS_SMALLER_OR_EQUAL => .ExprBinarySmallerOrEqual,
+        T_IS_GREATER_OR_EQUAL => .ExprBinaryGreaterOrEqual,
+        T_SL => .ExprBinaryShiftLeft,
+        T_SR => .ExprBinaryShiftRight,
+        PLUS => .ExprBinaryPlus,
+        MINUS => .ExprBinaryMinus,
+        DOT => .ExprBinaryConcat,
+        STAR => .ExprBinaryMul,
+        SLASH => .ExprBinaryDiv,
+        PERCENT => .ExprBinaryMod,
+        _ => .ExprBinaryPow,
+    }
+}
+
+/// Binary operation node for operator `op`.
+pub fn P5.binary(mut p: P5, left: u32, op: u32, right: u32) -> u32 {
+    let n = p.t.node(p5_binary_kind(p.t.tok_id(op)), join(p.np(left), p.np(right)))
+    p.t.set_child(n, .Left, left)
+    p.t.set_tok(n, .OpTkn, op)
+    p.t.set_child(n, .Right, right)
+    n
+}
+
+/// Assignment node of `kind`.
+priv fn P5.ex_assign(mut p: P5, kind: Kind, var: u32, op: u32, expr: u32) -> u32 {
+    let n = p.t.node(kind, join(p.np(var), p.np(expr)))
+    p.t.set_child(n, .Var, var)
+    p.t.set_tok(n, .EqualTkn, op)
+    p.t.set_child(n, .Expr, expr)
+    n
+}
+
+/// Prefix operator node: `field` holds `tkn`, `Expr` holds `expr`.
+pub fn P5.ex_prefix(mut p: P5, kind: Kind, field: Field, tkn: u32, expr: u32) -> u32 {
+    let n = p.t.node(kind, join(p.tp(tkn), p.np(expr)))
+    p.t.set_tok(n, field, tkn)
+    p.t.set_child(n, .Expr, expr)
+    n
+}
+
+/// Whether `id` can start an expression.
+pub fn p5_starts_expr(id: i32) -> bool {
+    match id {
+        T_VARIABLE | DOLLAR | T_STRING | T_NS_SEPARATOR | T_NAMESPACE | T_STATIC | LPAREN
+            | T_ARRAY | LBRACKET | T_CONSTANT_ENCAPSED_STRING | T_LNUMBER | T_DNUMBER | T_LINE
+            | T_FILE | T_DIR | T_TRAIT_C | T_METHOD_C | T_FUNC_C | T_NS_C | T_CLASS_C
+            | T_START_HEREDOC | DQUOTE | BACKTICK | T_STRING_VARNAME | T_ISSET | T_EMPTY | T_EVAL
+            | T_INCLUDE | T_INCLUDE_ONCE | T_REQUIRE | T_REQUIRE_ONCE | T_EXIT | T_FUNCTION
+            | T_YIELD | BANG | TILDE | PLUS | MINUS | AT | T_INT_CAST | T_DOUBLE_CAST
+            | T_STRING_CAST | T_ARRAY_CAST | T_OBJECT_CAST | T_BOOL_CAST | T_UNSET_CAST | T_CLONE
+            | T_PRINT | T_INC | T_DEC | T_NEW | T_LIST => true,
+        _ => false,
+    }
+}
+
+pub fn P5.starts_expr(p: P5) -> bool { p5_starts_expr(p.cur) }
+
+pub fn P5.expr(mut p: P5) -> u32 fails { P5Err } { p.expr_bp(0)? }
+
+pub fn P5.expr_bp(mut p: P5, min: u8) -> u32 fails { P5Err } {
+    let lhs = p.unary()?
+    p.expr_loop(lhs, min)?
+}
+
+/// Ternary node; `if_true` absent for `?:`.
+pub fn P5.ex_ternary(mut p: P5, cond: u32, question: u32, if_true: Option<u32>, colon: u32, if_false: u32) -> u32 {
+    let n = p.t.node(.ExprTernary, join(p.np(cond), p.np(if_false)))
+    p.t.set_child(n, .Cond, cond)
+    p.t.set_tok(n, .QuestionTkn, question)
+    p.t.set_child_opt(n, .IfTrue, if_true)
+    p.t.set_tok(n, .ColonTkn, colon)
+    p.t.set_child(n, .IfFalse, if_false)
+    n
+}
+
+/// Continue an expression after its left operand `lhs`.
+pub fn P5.expr_loop(mut p: P5, start: u32, min: u8) -> u32 fails { P5Err } {
+    let lhs = start
+    loop {
+        let op = p5_binary_op(p.cur)
+        if op.prec == 0 || op.prec < min { return lhs }
+        let prec = op.prec
+        match op.assoc {
+            .Ternary => {
+                let question = p.bump()
+                if p.cur == COLON {
+                    let colon = p.bump()
+                    let if_false = p.expr_bp(10)?
+                    lhs = p.ex_ternary(lhs, question, .None, colon, if_false)
+                } else {
+                    let if_true = p.expr()?
+                    let colon = p.expect(COLON)?
+                    let if_false = p.expr_bp(10)?
+                    lhs = p.ex_ternary(lhs, question, .Some(if_true), colon, if_false)
+                }
+            },
+            .InstanceOf => {
+                let tkn = p.bump()
+                let class = p.class_name_reference()?
+                let n = p.t.node(.ExprInstanceOf, join(p.np(lhs), p.np(class)))
+                p.t.set_child(n, .Expr, lhs)
+                p.t.set_tok(n, .InstanceOfTkn, tkn)
+                p.t.set_child(n, .Class, class)
+                lhs = n
+            },
+            .Left => {
+                let o = p.bump()
+                let right = p.expr_bp(prec + 1)?
+                lhs = p.binary(lhs, o, right)
+            },
+            .Right => {
+                let o = p.bump()
+                let right = p.expr_bp(prec)?
+                lhs = p.binary(lhs, o, right)
+            },
+            .Chain => {
+                let o = p.bump()
+                let right = p.expr_bp(prec + 1)?
+                lhs = p.binary(lhs, o, right)
+                if p5_binary_op(p.cur).prec == prec { fail p.error() }
+            },
+        }
+    }
+}
+
+/// The current prefix operator and its operand bound at `prec`.
+priv fn P5.ex_unary_op(mut p: P5, kind: Kind, field: Field, prec: u8) -> u32 fails { P5Err } {
+    let tkn = p.bump()
+    let expr = p.expr_bp(prec)?
+    p.ex_prefix(kind, field, tkn, expr)
+}
+
+priv fn P5.unary(mut p: P5) -> u32 fails { P5Err } {
+    match p.cur {
+        BANG => p.ex_unary_op(.ExprBooleanNot, .ExclamationTkn, 20)?,
+        TILDE => p.ex_unary_op(.ExprBitwiseNot, .TildaTkn, 22)?,
+        PLUS => p.ex_unary_op(.ExprUnaryPlus, .PlusTkn, 22)?,
+        MINUS => p.ex_unary_op(.ExprUnaryMinus, .MinusTkn, 22)?,
+        AT => p.ex_unary_op(.ExprErrorSuppress, .AtTkn, 22)?,
+        T_INT_CAST => p.ex_unary_op(.ExprCastInt, .CastTkn, 22)?,
+        T_DOUBLE_CAST => p.ex_unary_op(.ExprCastDouble, .CastTkn, 22)?,
+        T_STRING_CAST => p.ex_unary_op(.ExprCastString, .CastTkn, 22)?,
+        T_ARRAY_CAST => p.ex_unary_op(.ExprCastArray, .CastTkn, 22)?,
+        T_OBJECT_CAST => p.ex_unary_op(.ExprCastObject, .CastTkn, 22)?,
+        T_BOOL_CAST => p.ex_unary_op(.ExprCastBool, .CastTkn, 22)?,
+        T_UNSET_CAST => p.ex_unary_op(.ExprCastUnset, .CastTkn, 22)?,
+        T_CLONE => p.ex_unary_op(.ExprClone, .CloneTkn, 26)?,
+        T_PRINT => p.ex_unary_op(.ExprPrint, .PrintTkn, 6)?,
+        T_INCLUDE => p.ex_unary_op(.ExprInclude, .IncludeOnceTkn, 2)?,
+        T_INCLUDE_ONCE => p.ex_unary_op(.ExprIncludeOnce, .IncludeOnceTkn, 2)?,
+        T_REQUIRE => p.ex_unary_op(.ExprRequire, .RequireTkn, 2)?,
+        T_REQUIRE_ONCE => p.ex_unary_op(.ExprRequireOnce, .RequireOnceTkn, 2)?,
+        T_INC => {
+            let tkn = p.bump()
+            let var = p.variable()?
+            let n = p.t.node(.ExprPreInc, join(p.tp(tkn), p.np(var)))
+            p.t.set_tok(n, .IncTkn, tkn)
+            p.t.set_child(n, .Var, var)
+            n
+        },
+        T_DEC => {
+            let tkn = p.bump()
+            let var = p.variable()?
+            let n = p.t.node(.ExprPreDec, join(p.tp(tkn), p.np(var)))
+            p.t.set_tok(n, .DecTkn, tkn)
+            p.t.set_child(n, .Var, var)
+            n
+        },
+        T_NEW => p.new_expr()?,
+        T_LIST => {
+            let list = p.list_expr(false)?
+            let equal = p.expect(EQ)?
+            let expr = p.expr_bp(9)?
+            p.ex_assign(.ExprAssign, list, equal, expr)
+        },
+        _ => {
+            let operand = p.primary()?
+            p.finish_operand(operand)?
+        },
+    }
+}
+
+/// An assignment operator after `var` and its right side.
+priv fn P5.ex_assign_op(mut p: P5, kind: Kind, var: u32) -> u32 fails { P5Err } {
+    let op = p.bump()
+    let expr = p.expr_bp(9)?
+    p.ex_assign(kind, var, op, expr)
+}
+
+/// Apply the assignment and increment rules that take a `variable`.
+pub fn P5.finish_operand(mut p: P5, operand: P5Operand) -> u32 fails { P5Err } {
+    let var = operand.node
+    if !operand.is_var { return var }
+    match p.cur {
+        EQ => {
+            let equal = p.bump()
+            if p.cur == AMP {
+                let amp = p.bump()
+                let expr = if p.cur == T_NEW { p.new_expr()? } else { p.variable()? }
+                let n = p.t.node(.ExprAssignReference, join(p.np(var), p.np(expr)))
+                p.t.set_child(n, .Var, var)
+                p.t.set_tok(n, .EqualTkn, equal)
+                p.t.set_tok(n, .AmpersandTkn, amp)
+                p.t.set_child(n, .Expr, expr)
+                n
+            } else {
+                let expr = p.expr_bp(9)?
+                p.ex_assign(.ExprAssign, var, equal, expr)
+            }
+        },
+        T_PLUS_EQUAL => p.ex_assign_op(.ExprAssignPlus, var)?,
+        T_MINUS_EQUAL => p.ex_assign_op(.ExprAssignMinus, var)?,
+        T_MUL_EQUAL => p.ex_assign_op(.ExprAssignMul, var)?,
+        T_POW_EQUAL => p.ex_assign_op(.ExprAssignPow, var)?,
+        T_DIV_EQUAL => p.ex_assign_op(.ExprAssignDiv, var)?,
+        T_CONCAT_EQUAL => p.ex_assign_op(.ExprAssignConcat, var)?,
+        T_MOD_EQUAL => p.ex_assign_op(.ExprAssignMod, var)?,
+        T_AND_EQUAL => p.ex_assign_op(.ExprAssignBitwiseAnd, var)?,
+        T_OR_EQUAL => p.ex_assign_op(.ExprAssignBitwiseOr, var)?,
+        T_XOR_EQUAL => p.ex_assign_op(.ExprAssignBitwiseXor, var)?,
+        T_SL_EQUAL => p.ex_assign_op(.ExprAssignShiftLeft, var)?,
+        T_SR_EQUAL => p.ex_assign_op(.ExprAssignShiftRight, var)?,
+        T_INC => {
+            let tkn = p.bump()
+            let n = p.t.node(.ExprPostInc, join(p.np(var), p.tp(tkn)))
+            p.t.set_child(n, .Var, var)
+            p.t.set_tok(n, .IncTkn, tkn)
+            n
+        },
+        T_DEC => {
+            let tkn = p.bump()
+            let n = p.t.node(.ExprPostDec, join(p.np(var), p.tp(tkn)))
+            p.t.set_child(n, .Var, var)
+            p.t.set_tok(n, .DecTkn, tkn)
+            n
+        },
+        _ => var,
+    }
+}
+
+/// The `variable` nonterminal.
+pub fn P5.variable(mut p: P5) -> u32 fails { P5Err } {
+    let o = p.primary()?
+    if !o.is_var { fail p.error() }
+    o.node
+}
+
+priv fn p5_op(node: u32, is_var: bool) -> P5Operand { P5Operand { node, is_var } }
+
+/// `array(...)` or `[...]` node; `array` absent for the short form.
+priv fn P5.ex_array(mut p: P5, array: Option<u32>, open: u32, move items: P5SepList, close: u32) -> u32 {
+    let start = if array is .Some(a) { p.tp(a) } else { p.tp(open) }
+    let n = p.t.node(.ExprArray, join(start, p.tp(close)))
+    p.t.set_tok_opt(n, .ArrayTkn, array)
+    p.t.set_tok(n, .OpenBracketTkn, open)
+    p.t.set_list(n, .Items, move items.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move items.seps)
+    p.t.set_tok(n, .CloseBracketTkn, close)
+    n
+}
+
+/// Node of `kind` with `field` holding `tkn`, `( expr )` around `expr`.
+priv fn P5.ex_paren_call(mut p: P5, kind: Kind, field: Field) -> u32 fails { P5Err } {
+    let tkn = p.bump()
+    let open = p.expect(LPAREN)?
+    let expr = p.expr()?
+    let close = p.expect(RPAREN)?
+    let n = p.t.node(kind, join(p.tp(tkn), p.tp(close)))
+    p.t.set_tok(n, field, tkn)
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_child(n, .Expr, expr)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    n
+}
+
+priv fn P5.primary(mut p: P5) -> P5Operand fails { P5Err } {
+    match p.cur {
+        T_VARIABLE | DOLLAR => p.variable_primary()?,
+        T_STRING => {
+            let first = p.bump()
+            p.primary_from_name(.None, .None, first)?
+        },
+        T_NS_SEPARATOR => {
+            let sep = p.bump()
+            let first = p.expect(T_STRING)?
+            p.primary_from_name(.None, .Some(sep), first)?
+        },
+        T_NAMESPACE => {
+            let ns = p.bump()
+            p.primary_from_namespace(ns)?
+        },
+        T_STATIC => {
+            let tkn = p.bump()
+            p.primary_from_static(tkn)?
+        },
+        LPAREN => p.paren_primary()?,
+        T_ARRAY => {
+            let array = p.bump()
+            let open = p.expect(LPAREN)?
+            let items = p.array_pair_list(RPAREN)?
+            let close = p.expect(RPAREN)?
+            let node = p.ex_array(.Some(array), open, move items, close)
+            p5_op(p.scalar_offsets(node)?, false)
+        },
+        LBRACKET => {
+            let open = p.bump()
+            let items = p.array_pair_list(RBRACKET)?
+            let close = p.expect(RBRACKET)?
+            let node = p.ex_array(.None, open, move items, close)
+            p5_op(p.scalar_offsets(node)?, false)
+        },
+        T_CONSTANT_ENCAPSED_STRING => {
+            let tkn = p.bump()
+            let node = p.scalar_string(tkn)
+            p5_op(p.scalar_offsets(node)?, false)
+        },
+        T_LNUMBER | T_DNUMBER | T_LINE | T_FILE | T_DIR | T_TRAIT_C | T_METHOD_C | T_FUNC_C
+            | T_NS_C | T_CLASS_C => {
+            let tkn = p.bump()
+            p5_op(p.common_scalar(tkn), false)
+        },
+        T_START_HEREDOC => p5_op(p.heredoc(true)?, false),
+        DQUOTE => {
+            let open = p.bump()
+            let parts = p.encaps_list()?
+            let close = p.expect(DQUOTE)?
+            let n = p.t.node(.ScalarEncapsed, join(p.tp(open), p.tp(close)))
+            p.t.set_tok(n, .OpenQuoteTkn, open)
+            p.t.set_children(n, .Parts, move parts)
+            p.t.set_tok(n, .CloseQuoteTkn, close)
+            p5_op(n, false)
+        },
+        BACKTICK => {
+            let open = p.bump()
+            let parts: Vec<u32> = []
+            if p.cur == BACKTICK {
+            } else if p.cur == T_ENCAPSED_AND_WHITESPACE {
+                let tkn = p.bump()
+                let part = p.ex_encaps_part(tkn)
+                if p.cur == BACKTICK { parts = [part] } else { parts = p.encaps_list_after(part)? }
+            } else {
+                parts = p.encaps_list()?
+            }
+            let close = p.expect(BACKTICK)?
+            let n = p.t.node(.ExprShellExec, join(p.tp(open), p.tp(close)))
+            p.t.set_tok(n, .OpenBacktickTkn, open)
+            p.t.set_children(n, .Parts, move parts)
+            p.t.set_tok(n, .CloseBacktickTkn, close)
+            p5_op(n, false)
+        },
+        T_STRING_VARNAME => {
+            let tkn = p.bump()
+            p5_op(p.var_node(tkn), false)
+        },
+        T_ISSET => {
+            let tkn = p.bump()
+            let open = p.expect(LPAREN)?
+            let vars = P5SepList.one(p.expr()?)
+            while p.eat(COMMA) is .Some(comma) {
+                let var = p.expr()?
+                vars.push(comma, var)
+            }
+            let close = p.expect(RPAREN)?
+            let n = p.t.node(.ExprIsset, join(p.tp(tkn), p.tp(close)))
+            p.t.set_tok(n, .IssetTkn, tkn)
+            p.t.set_tok(n, .OpenParenthesisTkn, open)
+            p.t.set_list(n, .Vars, move vars.items)
+            p.t.set_tok_list(n, .SeparatorTkns, move vars.seps)
+            p.t.set_tok(n, .CloseParenthesisTkn, close)
+            p5_op(n, false)
+        },
+        T_EMPTY => p5_op(p.ex_paren_call(.ExprEmpty, .EmptyTkn)?, false),
+        T_EVAL => p5_op(p.ex_paren_call(.ExprEval, .EvalTkn)?, false),
+        T_EXIT => {
+            let tkn = p.bump()
+            if p.cur != LPAREN {
+                let n = p.t.node(.ExprExit, join(p.tp(tkn), p.tp(tkn)))
+                p.t.set_tok(n, .ExitTkn, tkn)
+                return p5_op(n, false)
+            }
+            let open = p.bump()
+            let expr: Option<u32> = .None
+            if p.cur != RPAREN { expr = .Some(p.paren_inner()?) }
+            let close = p.expect(RPAREN)?
+            let n = p.t.node(.ExprExit, join(p.tp(tkn), p.tp(close)))
+            p.t.set_tok(n, .ExitTkn, tkn)
+            p.t.set_tok(n, .OpenParenthesisTkn, open)
+            p.t.set_child_opt(n, .Expr, expr)
+            p.t.set_tok(n, .CloseParenthesisTkn, close)
+            p5_op(n, false)
+        },
+        T_FUNCTION => {
+            let function = p.bump()
+            let amp = p.eat(AMP)
+            p5_op(p.closure(.None, function, amp)?, false)
+        },
+        T_YIELD => {
+            let tkn = p.bump()
+            p5_op(p.bare_yield(tkn), false)
+        },
+        _ => fail p.error(),
+    }
+}
+
+/// `parenthesis_expr`: `'(' expr ')'` or `'(' yield_expr ')'`.
+pub fn P5.parenthesis_expr(mut p: P5) -> (u32, u32, u32) fails { P5Err } {
+    let open = p.expect(LPAREN)?
+    let expr = p.paren_inner()?
+    let close = p.expect(RPAREN)?
+    (open, expr, close)
+}
+
+/// Expression or `yield_expr` inside parentheses.
+priv fn P5.paren_inner(mut p: P5) -> u32 fails { P5Err } {
+    if p.cur == T_YIELD {
+        let tkn = p.bump()
+        if p.starts_expr() { return p.yield_expr(tkn)? }
+        let y = p.bare_yield(tkn)
+        return p.expr_loop(y, 0)?
+    }
+    p.expr()?
+}
+
+/// `yield_expr` after its `T_YIELD`.
+pub fn P5.yield_expr(mut p: P5, tkn: u32) -> u32 fails { P5Err } {
+    let first = p.expr()?
+    if p.cur == T_DOUBLE_ARROW {
+        let arrow = p.bump()
+        let val = p.expr()?
+        let n = p.t.node(.ExprYield, join(p.tp(tkn), p.np(val)))
+        p.t.set_tok(n, .YieldTkn, tkn)
+        p.t.set_child(n, .Key, first)
+        p.t.set_tok(n, .DoubleArrowTkn, arrow)
+        p.t.set_child(n, .Val, val)
+        return n
+    }
+    let n = p.t.node(.ExprYield, join(p.tp(tkn), p.np(first)))
+    p.t.set_tok(n, .YieldTkn, tkn)
+    p.t.set_child(n, .Val, first)
+    n
+}
+
+/// `( expr )` brackets node.
+priv fn P5.ex_brackets(mut p: P5, open: u32, expr: u32, close: u32) -> u32 {
+    let n = p.t.node(.ExprBrackets, join(p.tp(open), p.tp(close)))
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_child(n, .Expr, expr)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    n
+}
+
+/// `'('` in an expression: `parenthesis_expr` or `'(' new_expr ')' instance_call`.
+priv fn P5.paren_primary(mut p: P5) -> P5Operand fails { P5Err } {
+    let open = p.bump()
+    let expr: u32 = 0
+    if p.cur == T_NEW {
+        let new = p.new_expr()?
+        if p.cur == RPAREN {
+            let close = p.bump()
+            let brackets = p.ex_brackets(open, new, close)
+            let items = p.instance_call()?
+            return p5_op(p.ex_apply_chain(brackets, move items), false)
+        }
+        expr = p.expr_loop(new, 0)?
+    } else {
+        expr = p.paren_inner()?
+    }
+    let close = p.expect(RPAREN)?
+    p5_op(p.ex_brackets(open, expr, close), false)
+}
+
+/// `instance_call` after `'(' new_expr ')'`.
+priv fn P5.instance_call(mut p: P5) -> Vec<u32> fails { P5Err } {
+    let items: Vec<u32> = []
+    while p.cur == LBRACKET {
+        let open = p.bump()
+        let dim = p.dim_offset()?
+        let close = p.expect(RBRACKET)?
+        items.push(p.ex_dim_fetch(.None, open, dim, close))
+    }
+    while p.cur == T_OBJECT_OPERATOR {
+        let props = p.variable_property(false)?
+        for x in props { items.push(x) }
+    }
+    items
+}
+
+/// Set the argument list fields of call `n`.
+priv fn P5.ex_set_args(mut p: P5, n: u32, move args: P5ArgList) {
+    p.t.set_tok_opt(n, .OpenParenthesisTkn, args.open)
+    p.t.set_children_opt(n, .Args, move args.args)
+    p.t.set_toks_opt(n, .SeparatorTkns, move args.seps)
+    p.t.set_tok_opt(n, .CloseParenthesisTkn, args.close)
+}
+
+pub fn P5.new_expr(mut p: P5) -> u32 fails { P5Err } {
+    let new = p.bump()
+    let class = p.class_name_reference()?
+    if p.cur == LPAREN {
+        let args = p.arg_list()?
+        let n = p.t.node(.ExprNew, join(p.tp(new), args.pos))
+        p.t.set_tok(n, .NewTkn, new)
+        p.t.set_child(n, .Class, class)
+        p.ex_set_args(n, move args)
+        return n
+    }
+    let n = p.t.node(.ExprNew, join(p.tp(new), p.np(class)))
+    p.t.set_tok(n, .NewTkn, new)
+    p.t.set_child(n, .Class, class)
+    n
+}
+
+/// `class_name_reference` of `new` and `instanceof`.
+priv fn P5.class_name_reference(mut p: P5) -> u32 fails { P5Err } {
+    let base: u32 = 0
+    match p.cur {
+        T_STATIC => {
+            let tkn = p.bump()
+            let class = p.ident(tkn)
+            if p.cur != T_PAAMAYIM_NEKUDOTAYIM { return class }
+            base = p.static_member(class)?
+        },
+        T_STRING | T_NS_SEPARATOR | T_NAMESPACE => {
+            let class = p.class_name()?
+            if p.cur != T_PAAMAYIM_NEKUDOTAYIM { return class }
+            base = p.static_member(class)?
+        },
+        T_VARIABLE | DOLLAR => {
+            let (var, plain) = p.variable_without_objects()?
+            if plain && p.cur == T_PAAMAYIM_NEKUDOTAYIM {
+                base = p.static_member(var)?
+            } else {
+                base = var
+            }
+        },
+        _ => fail p.error(),
+    }
+    // dynamic_class_name_reference: each fetch overwrites the position of the
+    // node it wraps, as in Go.
+    let node = base
+    while p.cur == T_OBJECT_OPERATOR {
+        let op = p.bump()
+        let props = p.object_property()?
+        p.ex_set_object_operator(props[0], op)
+        for item in props {
+            let end = p.np(item)
+            p.t.set_pos(node, join(p.np(node), end))
+            p.ex_set_var(item, node)
+            node = item
+        }
+    }
+    node
+}
+
+/// `class_name T_PAAMAYIM_NEKUDOTAYIM variable_without_objects`.
+priv fn P5.static_member(mut p: P5, class: u32) -> u32 fails { P5Err } {
+    let double_colon = p.bump()
+    if p.cur != T_VARIABLE && p.cur != DOLLAR { fail p.error() }
+    let (prop, _) = p.variable_without_objects()?
+    let n = p.t.node(.ExprStaticPropertyFetch, join(p.np(class), p.np(prop)))
+    p.t.set_child(n, .Class, class)
+    p.t.set_tok(n, .DoubleColonTkn, double_colon)
+    p.t.set_child(n, .Prop, prop)
+    n
+}
+
+/// `class_name` other than `static`.
+priv fn P5.class_name(mut p: P5) -> u32 fails { P5Err } {
+    match p.cur {
+        T_STRING => {
+            let first = p.bump()
+            let name = p.namespace_name(first)?
+            p.plain_name(move name)
+        },
+        T_NAMESPACE => {
+            let ns = p.bump()
+            let sep = p.expect(T_NS_SEPARATOR)?
+            let first = p.expect(T_STRING)?
+            let name = p.namespace_name(first)?
+            p.name_relative(ns, sep, move name)
+        },
+        _ => {
+            let sep = p.expect(T_NS_SEPARATOR)?
+            let first = p.expect(T_STRING)?
+            let name = p.namespace_name(first)?
+            p.name_fully_qualified(sep, move name)
+        },
+    }
+}
+
+pub fn P5.primary_from_namespace(mut p: P5, ns: u32) -> P5Operand fails { P5Err } {
+    let sep = p.expect(T_NS_SEPARATOR)?
+    let first = p.expect(T_STRING)?
+    p.primary_from_name(.Some((ns, sep)), .None, first)?
+}
+
+pub fn P5.primary_from_static(mut p: P5, tkn: u32) -> P5Operand fails { P5Err } {
+    match p.cur {
+        T_FUNCTION => {
+            let function = p.bump()
+            let amp = p.eat(AMP)
+            p5_op(p.closure(.Some(tkn), function, amp)?, false)
+        },
+        T_PAAMAYIM_NEKUDOTAYIM => {
+            let class = p.ident(tkn)
+            p.static_tail(class, true)?
+        },
+        _ => fail p.error(),
+    }
+}
+
+/// Function call node of `function` with `args`.
+priv fn P5.ex_function_call(mut p: P5, function: u32, move args: P5ArgList) -> u32 {
+    let n = p.t.node(.ExprFunctionCall, join(p.np(function), args.pos))
+    p.t.set_child(n, .Function, function)
+    p.ex_set_args(n, move args)
+    n
+}
+
+/// Operand starting with a name: a function call, a static access or a constant.
+pub fn P5.primary_from_name(mut p: P5, relative: Option<(u32, u32)>, fully_qualified: Option<u32>, first: u32) -> P5Operand fails { P5Err } {
+    let parts = p.namespace_name(first)?
+    let name: u32 = 0
+    if relative is .Some(r) {
+        let (ns, sep) = r
+        name = p.name_relative(ns, sep, move parts)
+    } else if fully_qualified is .Some(sep) {
+        name = p.name_fully_qualified(sep, move parts)
+    } else {
+        name = p.plain_name(move parts)
+    }
+    match p.cur {
+        LPAREN => {
+            let args = p.arg_list()?
+            let call = p.ex_function_call(name, move args)
+            p.after_call(call)?
+        },
+        T_PAAMAYIM_NEKUDOTAYIM => p.static_tail(name, true)?,
+        _ => {
+            let n = p.t.node(.ExprConstFetch, p.np(name))
+            p.t.set_child(n, .Const, name)
+            p5_op(p.scalar_offsets(n)?, false)
+        },
+    }
+}
+
+/// Static call node; `open_curly`/`close_curly` around an expression name.
+priv fn P5.ex_static_call(mut p: P5, class: u32, double_colon: u32, open_curly: Option<u32>, call: u32, close_curly: Option<u32>, move args: P5ArgList) -> u32 {
+    let n = p.t.node(.ExprStaticCall, join(p.np(class), args.pos))
+    p.t.set_child(n, .Class, class)
+    p.t.set_tok(n, .DoubleColonTkn, double_colon)
+    p.t.set_tok_opt(n, .OpenCurlyBracketTkn, open_curly)
+    p.t.set_child(n, .Call, call)
+    p.t.set_tok_opt(n, .CloseCurlyBracketTkn, close_curly)
+    p.ex_set_args(n, move args)
+    n
+}
+
+/// Class constant fetch node of `class::name`.
+priv fn P5.ex_class_const(mut p: P5, class: u32, double_colon: u32, name: u32) -> u32 {
+    let n = p.t.node(.ExprClassConstFetch, join(p.np(class), p.tp(name)))
+    p.t.set_child(n, .Class, class)
+    p.t.set_tok(n, .DoubleColonTkn, double_colon)
+    let id = p.ident(name)
+    p.t.set_child(n, .Const, id)
+    n
+}
+
+/// After `class_name` or `variable_class_name` and a `::`.
+priv fn P5.static_tail(mut p: P5, class: u32, is_class_name: bool) -> P5Operand fails { P5Err } {
+    let double_colon = p.bump()
+    match p.cur {
+        T_STRING => {
+            let name = p.bump()
+            if p.cur == LPAREN {
+                let args = p.arg_list()?
+                let id = p.ident(name)
+                let call = p.ex_static_call(class, double_colon, .None, id, .None, move args)
+                return p.after_call(call)?
+            }
+            let node = p.ex_class_const(class, double_colon, name)
+            p5_op(p.scalar_offsets(node)?, false)
+        },
+        LBRACE => {
+            let open_curly = p.bump()
+            let expr = p.expr()?
+            let close_curly = p.expect(RBRACE)?
+            if p.cur != LPAREN { fail p.error() }
+            let args = p.arg_list()?
+            let call = p.ex_static_call(class, double_colon, .Some(open_curly), expr, .Some(close_curly), move args)
+            p.after_call(call)?
+        },
+        T_VARIABLE | DOLLAR => {
+            let (var, _) = p.variable_without_objects()?
+            if p.cur == LPAREN {
+                let args = p.arg_list()?
+                let call = p.ex_static_call(class, double_colon, .None, var, .None, move args)
+                return p.after_call(call)?
+            }
+            let n = p.t.node(.ExprStaticPropertyFetch, join(p.np(class), p.np(var)))
+            p.t.set_child(n, .Class, class)
+            p.t.set_tok(n, .DoubleColonTkn, double_colon)
+            p.t.set_child(n, .Prop, var)
+            p5_op(p.variable_tail(n)?, true)
+        },
+        T_CLASS if is_class_name => {
+            let name = p.bump()
+            p5_op(p.ex_class_const(class, double_colon, name), false)
+        },
+        _ => fail p.error(),
+    }
+}
+
+/// Array dim fetch node over `var` ending at `close`.
+priv fn P5.ex_dim_on(mut p: P5, var: u32, open: u32, dim: Option<u32>, close: u32) -> u32 {
+    let n = p.t.node(.ExprArrayDimFetch, join(p.np(var), p.tp(close)))
+    p.t.set_child(n, .Var, var)
+    p.t.set_tok(n, .OpenBracketTkn, open)
+    p.t.set_child_opt(n, .Dim, dim)
+    p.t.set_tok(n, .CloseBracketTkn, close)
+    n
+}
+
+/// `array_function_dereference` and property chains after a `function_call`.
+priv fn P5.after_call(mut p: P5, start: u32) -> P5Operand fails { P5Err } {
+    let node = start
+    while p.cur == LBRACKET {
+        let open = p.bump()
+        let dim = p.dim_offset()?
+        let close = p.expect(RBRACKET)?
+        node = p.ex_dim_on(node, open, dim, close)
+    }
+    p5_op(p.variable_tail(node)?, true)
+}
+
+/// Operand starting with `T_VARIABLE` or `'$'`.
+priv fn P5.variable_primary(mut p: P5) -> P5Operand fails { P5Err } {
+    let (var, plain) = p.variable_without_objects()?
+    match p.cur {
+        LPAREN => {
+            let args = p.arg_list()?
+            let call = p.ex_function_call(var, move args)
+            p.after_call(call)?
+        },
+        T_PAAMAYIM_NEKUDOTAYIM if plain => p.static_tail(var, false)?,
+        _ => p5_op(p.variable_tail(var)?, true),
+    }
+}
+
+/// `variable_without_objects`, and whether it is a plain `reference_variable`.
+priv fn P5.variable_without_objects(mut p: P5) -> (u32, bool) fails { P5Err } {
+    if p.cur == T_VARIABLE {
+        let tkn = p.bump()
+        let var = p.var_node(tkn)
+        return (p.reference_variable(var)?, true)
+    }
+    let dollars: Vec<u32> = []
+    let base: u32 = 0
+    loop {
+        let dollar = p.expect(DOLLAR)?
+        if p.cur == LBRACE {
+            let open = p.bump()
+            let expr = p.expr()?
+            let close = p.expect(RBRACE)?
+            let n = p.t.node(.ExprVariable, join(p.tp(dollar), p.tp(close)))
+            p.t.set_tok(n, .DollarTkn, dollar)
+            p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+            p.t.set_child(n, .Name, expr)
+            p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+            base = n
+            break
+        }
+        dollars.push(dollar)
+        if p.cur == DOLLAR { continue }
+        if p.cur == T_VARIABLE {
+            let tkn = p.bump()
+            base = p.var_node(tkn)
+            break
+        }
+        fail p.error()
+    }
+    let node = p.reference_variable(base)?
+    let plain = dollars.is_empty()
+    let i = dollars.len()
+    while i > 0 {
+        i -= 1
+        let dollar = dollars[i]
+        let n = p.t.node(.ExprVariable, join(p.tp(dollar), p.np(node)))
+        p.t.set_tok(n, .DollarTkn, dollar)
+        p.t.set_child(n, .Name, node)
+        node = n
+    }
+    (node, plain)
+}
+
+/// Offsets of a `reference_variable`.
+priv fn P5.reference_variable(mut p: P5, start: u32) -> u32 fails { P5Err } {
+    let node = start
+    loop {
+        if p.cur == LBRACKET {
+            let open = p.bump()
+            let dim = p.dim_offset()?
+            let close = p.expect(RBRACKET)?
+            node = p.ex_dim_on(node, open, dim, close)
+        } else if p.cur == LBRACE {
+            let open = p.bump()
+            let dim = p.expr()?
+            let close = p.expect(RBRACE)?
+            node = p.ex_dim_on(node, open, .Some(dim), close)
+        } else {
+            return node
+        }
+    }
+}
+
+pub fn P5.dim_offset(mut p: P5) -> Option<u32> fails { P5Err } {
+    if p.cur == RBRACKET { return .None }
+    .Some(p.expr()?)
+}
+
+/// `combined_scalar_offset` dereferences of a constant, string or array.
+priv fn P5.scalar_offsets(mut p: P5, start: u32) -> u32 fails { P5Err } {
+    let node = start
+    while p.cur == LBRACKET {
+        let open = p.bump()
+        let dim = p.dim_offset()?
+        let close = p.expect(RBRACKET)?
+        node = p.ex_dim_on(node, open, dim, close)
+    }
+    node
+}
+
+/// Property and method chains of a `variable`.
+priv fn P5.variable_tail(mut p: P5, start: u32) -> u32 fails { P5Err } {
+    let node = start
+    let first = true
+    while p.cur == T_OBJECT_OPERATOR {
+        let items = p.variable_property(first)?
+        node = p.ex_apply_chain(node, move items)
+        first = false
+    }
+    node
+}
+
+/// `T_OBJECT_OPERATOR object_property method_or_not`. Go closes a call on an
+/// offset with its opening parenthesis except in the first property of a `variable`.
+priv fn P5.variable_property(mut p: P5, first: bool) -> Vec<u32> fails { P5Err } {
+    let op = p.bump()
+    let props = p.object_property()?
+    p.ex_set_object_operator(props[0], op)
+    if p.cur != LPAREN { return props }
+    let args = p.arg_list()?
+    let dims: Vec<u32> = []
+    while p.cur == LBRACKET {
+        let open = p.bump()
+        let dim = p.dim_offset()?
+        let close = p.expect(RBRACKET)?
+        dims.push(p.ex_dim_fetch(.None, open, dim, close))
+    }
+    let last = props[props.len() - 1]
+    props.truncate(props.len() - 1)
+    if p.t.kind(last) == .ExprPropertyFetch {
+        let n = p.t.node(.ExprMethodCall, args.pos)
+        p.t.set_tok_opt(n, .OpenCurlyBracketTkn, p.t.tok_of(last, .OpenCurlyBracketTkn))
+        p.t.set_child_opt(n, .Method, p.t.child(last, .Prop))
+        p.t.set_tok_opt(n, .CloseCurlyBracketTkn, p.t.tok_of(last, .CloseCurlyBracketTkn))
+        p.t.set_tok_opt(n, .ObjectOperatorTkn, p.t.tok_of(last, .ObjectOperatorTkn))
+        p.ex_set_args(n, move args)
+        props.push(n)
+    } else {
+        props.push(last)
+        let close = if first { args.close } else { args.open }
+        let n = p.t.node(.ExprFunctionCall, args.pos)
+        p.t.set_tok_opt(n, .OpenParenthesisTkn, args.open)
+        p.t.set_children_opt(n, .Args, move args.args)
+        p.t.set_toks_opt(n, .SeparatorTkns, move args.seps)
+        p.t.set_tok_opt(n, .CloseParenthesisTkn, close)
+        props.push(n)
+    }
+    for d in dims { props.push(d) }
+    props
+}
+
+/// Property fetch node of `prop` without its variable.
+priv fn P5.ex_prop_fetch(mut p: P5, pos: Option<Pos>, open: Option<u32>, prop: u32, close: Option<u32>) -> u32 {
+    let n = p.t.node(.ExprPropertyFetch, pos)
+    p.t.set_tok_opt(n, .OpenCurlyBracketTkn, open)
+    p.t.set_child(n, .Prop, prop)
+    p.t.set_tok_opt(n, .CloseCurlyBracketTkn, close)
+    n
+}
+
+/// `object_property`: a property fetch, possibly followed by offsets.
+priv fn P5.object_property(mut p: P5) -> Vec<u32> fails { P5Err } {
+    let fetch: u32 = 0
+    match p.cur {
+        T_STRING => {
+            let tkn = p.bump()
+            let name = p.ident(tkn)
+            fetch = p.ex_prop_fetch(p.np(name), .None, name, .None)
+        },
+        LBRACE => {
+            let open = p.bump()
+            let expr = p.expr()?
+            let close = p.expect(RBRACE)?
+            fetch = p.ex_prop_fetch(join(p.tp(open), p.tp(close)), .Some(open), expr, .Some(close))
+        },
+        T_VARIABLE | DOLLAR => {
+            let (var, _) = p.variable_without_objects()?
+            let n = p.ex_prop_fetch(join(p.np(var), p.np(var)), .None, var, .None)
+            return [n]
+        },
+        _ => fail p.error(),
+    }
+    let list: Vec<u32> = [fetch]
+    loop {
+        if p.cur == LBRACKET {
+            let open = p.bump()
+            let dim = p.dim_offset()?
+            let close = p.expect(RBRACKET)?
+            list.push(p.ex_dim_fetch(.None, open, dim, close))
+        } else if p.cur == LBRACE {
+            let open = p.bump()
+            let dim = p.expr()?
+            let close = p.expect(RBRACE)?
+            list.push(p.ex_dim_fetch(.None, open, .Some(dim), close))
+        } else {
+            return list
+        }
+    }
+}
+
+/// Argument node of `expr`.
+priv fn P5.ex_argument(mut p: P5, expr: u32) -> u32 {
+    let n = p.t.node(.Argument, join(p.np(expr), p.np(expr)))
+    p.t.set_child(n, .Expr, expr)
+    n
+}
+
+/// `function_call_parameter_list`.
+pub fn P5.arg_list(mut p: P5) -> P5ArgList fails { P5Err } {
+    let open = p.expect(LPAREN)?
+    if p.cur == RPAREN {
+        let close = p.bump()
+        return P5ArgList { pos: join(p.tp(open), p.tp(close)), open: .Some(open), close: .Some(close) }
+    }
+    let first: u32 = 0
+    if p.cur == T_YIELD {
+        let tkn = p.bump()
+        if p.starts_expr() {
+            let expr = p.yield_expr(tkn)?
+            let close = p.expect(RPAREN)?
+            let arg = p.ex_argument(expr)
+            return P5ArgList { pos: join(p.tp(open), p.tp(close)), open: .Some(open), args: .Some([arg]), seps: .None, close: .Some(close) }
+        }
+        let y = p.bare_yield(tkn)
+        let expr = p.expr_loop(y, 0)?
+        first = p.ex_argument(expr)
+    } else {
+        first = p.argument()?
+    }
+    let args = P5SepList.one(first)
+    while p.eat(COMMA) is .Some(comma) {
+        let arg = p.argument()?
+        args.push(comma, arg)
+    }
+    let close = p.expect(RPAREN)?
+    let seps: Option<Vec<u32>> = if args.seps.is_empty() { .None } else { .Some(std.mem.take(mut args.seps)) }
+    P5ArgList { pos: join(p.tp(open), p.tp(close)), open: .Some(open), args: .Some(std.mem.take(mut args.items)), seps, close: .Some(close) }
+}
+
+priv fn P5.argument(mut p: P5) -> u32 fails { P5Err } {
+    match p.cur {
+        AMP => {
+            let amp = p.bump()
+            let var = p.variable()?
+            let n = p.t.node(.Argument, join(p.tp(amp), p.np(var)))
+            p.t.set_tok(n, .AmpersandTkn, amp)
+            p.t.set_child(n, .Expr, var)
+            n
+        },
+        T_ELLIPSIS => {
+            let ellipsis = p.bump()
+            let expr = p.expr()?
+            let n = p.t.node(.Argument, join(p.tp(ellipsis), p.np(expr)))
+            p.t.set_tok(n, .VariadicTkn, ellipsis)
+            p.t.set_child(n, .Expr, expr)
+            n
+        },
+        _ => {
+            let expr = p.expr()?
+            p.ex_argument(expr)
+        },
+    }
+}
+
+/// `T_LIST '(' assignment_list ')'`; `drop_empty` applies Go's check that turns
+/// `list()` into a list without items.
+pub fn P5.list_expr(mut p: P5, drop_empty: bool) -> u32 fails { P5Err } {
+    let list = p.bump()
+    let open = p.expect(LPAREN)?
+    let items = P5SepList.one(p.assignment_list_element()?)
+    while p.eat(COMMA) is .Some(comma) {
+        let item = p.assignment_list_element()?
+        items.push(comma, item)
+    }
+    let close = p.expect(RPAREN)?
+    if drop_empty && items.items.len() == 1 {
+        let item = items.items[0]
+        if p.t.kind(item) == .ExprArrayItem && !p.t.has(item, .Key) && !p.t.has(item, .Val) { items.items = [] }
+    }
+    let n = p.t.node(.ExprList, join(p.tp(list), p.tp(close)))
+    p.t.set_tok(n, .ListTkn, list)
+    p.t.set_tok(n, .OpenBracketTkn, open)
+    p.t.set_list(n, .Items, move items.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move items.seps)
+    p.t.set_tok(n, .CloseBracketTkn, close)
+    n
+}
+
+priv fn P5.assignment_list_element(mut p: P5) -> u32 fails { P5Err } {
+    match p.cur {
+        T_LIST => {
+            let list = p.list_expr(true)?
+            let n = p.t.node(.ExprArrayItem, p.np(list))
+            p.t.set_child(n, .Val, list)
+            n
+        },
+        COMMA | RPAREN => p.t.node(.ExprArrayItem, .None),
+        _ => {
+            let var = p.variable()?
+            let n = p.t.node(.ExprArrayItem, join(p.np(var), p.np(var)))
+            p.t.set_child(n, .Val, var)
+            n
+        },
+    }
+}
+
+/// `array_pair_list` up to `end`.
+priv fn P5.array_pair_list(mut p: P5, end: i32) -> P5SepList fails { P5Err } {
+    if p.cur == end { return P5SepList {} }
+    let list = P5SepList.one(p.array_pair()?)
+    while p.eat(COMMA) is .Some(comma) {
+        if p.cur == end {
+            let empty = p.t.node(.ExprArrayItem, .None)
+            list.push(comma, empty)
+            break
+        }
+        let pair = p.array_pair()?
+        list.push(comma, pair)
+    }
+    list
+}
+
+priv fn P5.array_pair(mut p: P5) -> u32 fails { P5Err } {
+    if p.cur == AMP {
+        let amp = p.bump()
+        let var = p.variable()?
+        let n = p.t.node(.ExprArrayItem, join(p.tp(amp), p.np(var)))
+        p.t.set_tok(n, .AmpersandTkn, amp)
+        p.t.set_child(n, .Val, var)
+        return n
+    }
+    let first = p.expr()?
+    let .Some(arrow) = p.eat(T_DOUBLE_ARROW) else {
+        let n = p.t.node(.ExprArrayItem, join(p.np(first), p.np(first)))
+        p.t.set_child(n, .Val, first)
+        return n
+    }
+    if p.cur == AMP {
+        let amp = p.bump()
+        let var = p.variable()?
+        let n = p.t.node(.ExprArrayItem, join(p.np(first), p.np(var)))
+        p.t.set_child(n, .Key, first)
+        p.t.set_tok(n, .DoubleArrowTkn, arrow)
+        p.t.set_tok(n, .AmpersandTkn, amp)
+        p.t.set_child(n, .Val, var)
+        return n
+    }
+    let val = p.expr()?
+    let n = p.t.node(.ExprArrayItem, join(p.np(first), p.np(val)))
+    p.t.set_child(n, .Key, first)
+    p.t.set_tok(n, .DoubleArrowTkn, arrow)
+    p.t.set_child(n, .Val, val)
+    n
+}
+
+/// Closure after `T_FUNCTION` and its optional `&`.
+pub fn P5.closure(mut p: P5, static_tkn: Option<u32>, function: u32, amp: Option<u32>) -> u32 fails { P5Err } {
+    let open = p.expect(LPAREN)?
+    let params = p.parameter_list()?
+    let close = p.expect(RPAREN)?
+    let use_tkn = p.eat(T_USE)
+    let use_open: Option<u32> = .None
+    let uses = P5SepList {}
+    let use_close: Option<u32> = .None
+    if use_tkn.is_some() {
+        use_open = .Some(p.expect(LPAREN)?)
+        uses = P5SepList.one(p.closure_use()?)
+        while p.eat(COMMA) is .Some(comma) {
+            let item = p.closure_use()?
+            uses.push(comma, item)
+        }
+        use_close = .Some(p.expect(RPAREN)?)
+    }
+    let (open_curly, stmts, close_curly) = p.block()?
+    let start = if static_tkn is .Some(s) { p.tp(s) } else { p.tp(function) }
+    let n = p.t.node(.ExprClosure, join(start, p.tp(close_curly)))
+    p.t.set_tok_opt(n, .UseTkn, use_tkn)
+    p.t.set_tok_opt(n, .UseOpenParenthesisTkn, use_open)
+    p.t.set_list(n, .Uses, move uses.items)
+    p.t.set_tok_list(n, .UseSeparatorTkns, move uses.seps)
+    p.t.set_tok_opt(n, .UseCloseParenthesisTkn, use_close)
+    p.t.set_tok_opt(n, .StaticTkn, static_tkn)
+    p.t.set_tok(n, .FunctionTkn, function)
+    p.t.set_tok_opt(n, .AmpersandTkn, amp)
+    p.t.set_tok(n, .OpenParenthesisTkn, open)
+    p.t.set_list(n, .Params, move params.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move params.seps)
+    p.t.set_tok(n, .CloseParenthesisTkn, close)
+    p.t.set_tok(n, .OpenCurlyBracketTkn, open_curly)
+    p.t.set_children(n, .Stmts, move stmts)
+    p.t.set_tok(n, .CloseCurlyBracketTkn, close_curly)
+    n
+}
+
+priv fn P5.closure_use(mut p: P5) -> u32 fails { P5Err } {
+    let amp = p.eat(AMP)
+    let var = p.expect(T_VARIABLE)?
+    let start = if amp is .Some(a) { p.tp(a) } else { p.tp(var) }
+    let n = p.t.node(.ExprClosureUse, join(start, p.tp(var)))
+    p.t.set_tok_opt(n, .AmpersandTkn, amp)
+    let v = p.var_node(var)
+    p.t.set_child(n, .Var, v)
+    n
+}
+
+/// Heredoc after `T_START_HEREDOC`; `vars` allows interpolation.
+pub fn P5.heredoc(mut p: P5, vars: bool) -> u32 fails { P5Err } {
+    let open = p.bump()
+    let parts: Option<Vec<u32>> = .None
+    if p.cur == T_END_HEREDOC {
+    } else if p.cur == T_ENCAPSED_AND_WHITESPACE {
+        let tkn = p.bump()
+        let part = p.ex_encaps_part(tkn)
+        if p.cur == T_END_HEREDOC || !vars {
+            parts = .Some([part])
+        } else {
+            parts = .Some(p.encaps_list_after(part)?)
+        }
+    } else if vars {
+        parts = .Some(p.encaps_list()?)
+    } else {
+        fail p.error()
+    }
+    let close = p.expect(T_END_HEREDOC)?
+    let n = p.t.node(.ScalarHeredoc, join(p.tp(open), p.tp(close)))
+    p.t.set_tok(n, .OpenHeredocTkn, open)
+    p.t.set_children_opt(n, .Parts, move parts)
+    p.t.set_tok(n, .CloseHeredocTkn, close)
+    n
+}
+
+/// `encaps_list`.
+priv fn P5.encaps_list(mut p: P5) -> Vec<u32> fails { P5Err } {
+    if p.cur == T_ENCAPSED_AND_WHITESPACE {
+        let tkn = p.bump()
+        let part = p.ex_encaps_part(tkn)
+        return p.encaps_list_after(part)?
+    }
+    let first = p.encaps_var()?
+    p.encaps_list_rest([first])?
+}
+
+/// `encaps_list` after a leading string part, which needs a variable next.
+priv fn P5.encaps_list_after(mut p: P5, part: u32) -> Vec<u32> fails { P5Err } {
+    let var = p.encaps_var()?
+    p.encaps_list_rest([part, var])?
+}
+
+priv fn P5.encaps_list_rest(mut p: P5, move parts: Vec<u32>) -> Vec<u32> fails { P5Err } {
+    loop {
+        match p.cur {
+            T_ENCAPSED_AND_WHITESPACE => {
+                let tkn = p.bump()
+                parts.push(p.ex_encaps_part(tkn))
+            },
+            T_VARIABLE | T_DOLLAR_OPEN_CURLY_BRACES | T_CURLY_OPEN => parts.push(p.encaps_var()?),
+            _ => return parts,
+        }
+    }
+}
+
+/// `${ ... }` node with `name` and the closing `}`.
+priv fn P5.ex_string_var(mut p: P5, open: u32, name: u32, close: u32) -> u32 {
+    let n = p.t.node(.ScalarEncapsedStringVar, join(p.tp(open), p.tp(close)))
+    p.t.set_tok(n, .DollarOpenCurlyBracketTkn, open)
+    p.t.set_child(n, .Name, name)
+    p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+    n
+}
+
+priv fn P5.encaps_var(mut p: P5) -> u32 fails { P5Err } {
+    match p.cur {
+        T_VARIABLE => {
+            let var = p.bump()
+            match p.cur {
+                LBRACKET => {
+                    let open = p.bump()
+                    let dim: u32 = 0
+                    match p.cur {
+                        T_STRING => {
+                            let tkn = p.bump()
+                            dim = p.scalar_string(tkn)
+                        },
+                        T_NUM_STRING => {
+                            let tkn = p.bump()
+                            if p.atoi_ok(tkn) {
+                                let n = p.t.node(.ScalarLnumber, join(p.tp(tkn), p.tp(tkn)))
+                                p.t.set_value(n, .Value, tkn)
+                                p.t.set_tok(n, .NumberTkn, tkn)
+                                dim = n
+                            } else {
+                                dim = p.scalar_string(tkn)
+                            }
+                        },
+                        T_VARIABLE => {
+                            let tkn = p.bump()
+                            dim = p.var_node(tkn)
+                        },
+                        _ => fail p.error(),
+                    }
+                    let close = p.expect(RBRACKET)?
+                    let n = p.t.node(.ExprArrayDimFetch, join(p.tp(var), p.tp(close)))
+                    let v = p.var_node(var)
+                    p.t.set_child(n, .Var, v)
+                    p.t.set_tok(n, .OpenBracketTkn, open)
+                    p.t.set_child(n, .Dim, dim)
+                    p.t.set_tok(n, .CloseBracketTkn, close)
+                    n
+                },
+                T_OBJECT_OPERATOR => {
+                    let op = p.bump()
+                    let name = p.expect(T_STRING)?
+                    let n = p.t.node(.ExprPropertyFetch, join(p.tp(var), p.tp(name)))
+                    let v = p.var_node(var)
+                    p.t.set_child(n, .Var, v)
+                    p.t.set_tok(n, .ObjectOperatorTkn, op)
+                    let id = p.ident(name)
+                    p.t.set_child(n, .Prop, id)
+                    n
+                },
+                _ => p.var_node(var),
+            }
+        },
+        T_DOLLAR_OPEN_CURLY_BRACES => {
+            let open = p.bump()
+            if p.cur == T_STRING_VARNAME {
+                let name = p.bump()
+                match p.cur {
+                    RBRACE => {
+                        let close = p.bump()
+                        let id = p.ident(name)
+                        return p.ex_string_var(open, id, close)
+                    },
+                    LBRACKET => {
+                        let open_square = p.bump()
+                        let dim = p.expr()?
+                        let close_square = p.expect(RBRACKET)?
+                        let close = p.expect(RBRACE)?
+                        // Go ends the position at the '['.
+                        let n = p.t.node(.ScalarEncapsedStringVar, join(p.tp(open), p.tp(open_square)))
+                        p.t.set_tok(n, .DollarOpenCurlyBracketTkn, open)
+                        let id = p.ident(name)
+                        p.t.set_child(n, .Name, id)
+                        p.t.set_tok(n, .OpenSquareBracketTkn, open_square)
+                        p.t.set_child(n, .Dim, dim)
+                        p.t.set_tok(n, .CloseSquareBracketTkn, close_square)
+                        p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+                        return n
+                    },
+                    _ => {
+                        let v = p.var_node(name)
+                        let expr = p.expr_loop(v, 0)?
+                        let close = p.expect(RBRACE)?
+                        return p.ex_string_var(open, expr, close)
+                    },
+                }
+            }
+            let expr = p.expr()?
+            let close = p.expect(RBRACE)?
+            p.ex_string_var(open, expr, close)
+        },
+        T_CURLY_OPEN => {
+            let open = p.bump()
+            let var = p.variable()?
+            let close = p.expect(RBRACE)?
+            let n = p.t.node(.ScalarEncapsedStringBrackets, join(p.tp(open), p.tp(close)))
+            p.t.set_tok(n, .OpenCurlyBracketTkn, open)
+            p.t.set_child(n, .Var, var)
+            p.t.set_tok(n, .CloseCurlyBracketTkn, close)
+            n
+        },
+        _ => fail p.error(),
+    }
+}
+
+/// Wrap `node` in the dereference chain `items`, as the Go grammar actions do.
+pub fn P5.ex_apply_chain(mut p: P5, start: u32, move items: Vec<u32>) -> u32 {
+    let node = start
+    for item in items {
+        let position = join(p.np(node), p.np(item))
+        p.ex_set_var(item, node)
+        p.t.set_pos(item, position)
+        node = item
+    }
+    node
+}
+
+priv fn P5.ex_set_var(mut p: P5, item: u32, var: u32) {
+    if p.t.kind(item) == .ExprFunctionCall {
+        p.t.set_child(item, .Function, var)
+    } else {
+        p.t.set_child(item, .Var, var)
+    }
+}
+
+priv fn P5.ex_set_object_operator(mut p: P5, item: u32, op: u32) {
+    if p.t.kind(item) == .ExprPropertyFetch { p.t.set_tok(item, .ObjectOperatorTkn, op) }
+}
+
+/// Array dim fetch node without its variable unless `var` is given.
+priv fn P5.ex_dim_fetch(mut p: P5, var: Option<u32>, open: u32, dim: Option<u32>, close: u32) -> u32 {
+    let n = p.t.node(.ExprArrayDimFetch, join(p.tp(open), p.tp(close)))
+    p.t.set_child_opt(n, .Var, var)
+    p.t.set_tok(n, .OpenBracketTkn, open)
+    p.t.set_child_opt(n, .Dim, dim)
+    p.t.set_tok(n, .CloseBracketTkn, close)
+    n
+}
+
+pub fn P5.plain_name(mut p: P5, move parts: P5SepList) -> u32 {
+    let n = p.t.node(.Name, join(p.first_pos(parts.items), p.last_pos(parts.items)))
+    p.t.set_list(n, .Parts, move parts.items)
+    p.t.set_tok_list(n, .SeparatorTkns, move parts.seps)
+    n
+}
+
+pub fn P5.scalar_string(mut p: P5, tkn: u32) -> u32 {
+    let n = p.t.node(.ScalarString, join(p.tp(tkn), p.tp(tkn)))
+    p.t.set_value(n, .Value, tkn)
+    p.t.set_tok(n, .StringTkn, tkn)
+    n
+}
+
+priv fn P5.ex_encaps_part(mut p: P5, tkn: u32) -> u32 {
+    let n = p.t.node(.ScalarEncapsedStringPart, join(p.tp(tkn), p.tp(tkn)))
+    p.t.set_value(n, .Value, tkn)
+    p.t.set_tok(n, .EncapsedStrTkn, tkn)
+    n
+}
+
+/// Number, string or magic constant node.
+pub fn P5.common_scalar(mut p: P5, tkn: u32) -> u32 {
+    let position = join(p.tp(tkn), p.tp(tkn))
+    let id = p.t.tok_id(tkn)
+    if id == T_CONSTANT_ENCAPSED_STRING { return p.scalar_string(tkn) }
+    let kind: Kind = .ScalarMagicConstant
+    let field: Field = .MagicConstTkn
+    if id == T_LNUMBER {
+        kind = .ScalarLnumber
+        field = .NumberTkn
+    } else if id == T_DNUMBER {
+        kind = .ScalarDnumber
+        field = .NumberTkn
+    }
+    let n = p.t.node(kind, position)
+    p.t.set_value(n, .Value, tkn)
+    p.t.set_tok(n, field, tkn)
+    n
+}
