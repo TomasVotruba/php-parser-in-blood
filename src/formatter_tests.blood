@@ -1,0 +1,3948 @@
+// Port of php-parser-in-rust tests/formatter.rs: hand-built trees formatted, then printed.
+namespace php_parser
+
+priv fn fcheck(move got: std.bytes.Bytes, want: [u8]) {
+    let g = std.bytes.Bytes.into_vec(move got)
+    let same = g.len() == want.len()
+    if same {
+        for i in 0..g.len() {
+            if g[i] != want[i] {
+                same = false
+                break
+            }
+        }
+    }
+    if !same {
+        dbg(std.text.from_utf8_slice(g) ?? "<invalid utf8>")
+        dbg(std.text.from_utf8_slice(want) ?? "<invalid utf8>")
+    }
+    assert same
+}
+
+priv fn echo_stmt(mut t: Tree, value: [u8]) -> u32 {
+    let n = t.mk(.ScalarLnumber)
+    t.set_str(n, .Value, value)
+    let e = t.mk(.StmtEcho)
+    t.set_children(e, .Exprs, [n])
+    e
+}
+
+priv fn fmt_variable(mut t: Tree, name: [u8]) -> u32 {
+    let v: Vec<u8> = b"$"
+    for c in name { v.push(c) }
+    let id = t.mk(.Identifier)
+    t.set_str(id, .Value, v)
+    let n = t.mk(.ExprVariable)
+    t.set_child(n, .Name, id)
+    n
+}
+
+test "test_formatter_root" {
+    let t = Tree.new([])
+    let n1 = t.mk(.Root)
+    let n2 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n2])
+    format(mut t, n1, .Html, 0)
+    fcheck(print(t, n1, .Html), b"<?php\n\n;")
+}
+
+test "test_formatter_root_trailing_open_tag" {
+    let t = Tree.new([])
+    let n1 = t.mk(.Root)
+    let n2 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n2])
+    let n3ff: Vec<Token> = []
+    n3ff.push(t.text_token(T_OPEN_TAG, b"<?php\n"))
+    n3ff.push(t.text_token(T_COMMENT, b"// trailing"))
+    let n4 = t.ff_tok(n3ff)
+    t.set_tok(n1, .EndTkn, n4)
+    format(mut t, n1, .Html, 0)
+    fcheck(print(t, n1, .Html), b"<?php\n\n;// trailing")
+}
+
+test "test_formatter_nullable" {
+    let t = Tree.new([])
+    let n1 = t.mk(.Nullable)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"array")
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 0)
+    fcheck(print(t, n1, .Php), b"?array")
+}
+
+test "test_formatter_parameter" {
+    let t = Tree.new([])
+    let n1 = t.mk(.Parameter)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$var")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    format(mut t, n1, .Php, 0)
+    fcheck(print(t, n1, .Php), b"$var")
+}
+
+test "test_formatter_parameter_ref" {
+    let t = Tree.new([])
+    let n1 = t.mk(.Parameter)
+    let n2 = t.empty_tok()
+    t.set_tok(n1, .AmpersandTkn, n2)
+    let n3 = t.mk(.ExprVariable)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"$var")
+    t.set_child(n3, .Name, n4)
+    t.set_child(n1, .Var, n3)
+    format(mut t, n1, .Php, 0)
+    fcheck(print(t, n1, .Php), b"&$var")
+}
+
+test "test_formatter_parameter_variadic" {
+    let t = Tree.new([])
+    let n1 = t.mk(.Parameter)
+    let n2 = t.empty_tok()
+    t.set_tok(n1, .VariadicTkn, n2)
+    let n3 = t.mk(.ExprVariable)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"$var")
+    t.set_child(n3, .Name, n4)
+    t.set_child(n1, .Var, n3)
+    format(mut t, n1, .Php, 0)
+    fcheck(print(t, n1, .Php), b"...$var")
+}
+
+test "test_formatter_parameter_type" {
+    let t = Tree.new([])
+    let n1 = t.mk(.Parameter)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"array")
+    t.set_child(n1, .Type, n2)
+    let n3 = t.mk(.ExprVariable)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"$var")
+    t.set_child(n3, .Name, n4)
+    t.set_child(n1, .Var, n3)
+    format(mut t, n1, .Php, 0)
+    fcheck(print(t, n1, .Php), b"array $var")
+}
+
+test "test_formatter_parameter_default" {
+    let t = Tree.new([])
+    let n1 = t.mk(.Parameter)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$var")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n4 = t.mk(.ScalarString)
+    t.set_str(n4, .Value, b"'default'")
+    t.set_child(n1, .DefaultValue, n4)
+    format(mut t, n1, .Php, 0)
+    fcheck(print(t, n1, .Php), b"$var = 'default'")
+}
+
+test "test_formatter_identifier" {
+    let t = Tree.new([])
+    let n1 = t.mk(.Identifier)
+    t.set_str(n1, .Value, b"foo")
+    format(mut t, n1, .Php, 0)
+    fcheck(print(t, n1, .Php), b"foo")
+}
+
+test "test_formatter_argument" {
+    let t = Tree.new([])
+    let n1 = t.mk(.Argument)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$var")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 0)
+    fcheck(print(t, n1, .Php), b"$var")
+}
+
+test "test_formatter_argument_ref" {
+    let t = Tree.new([])
+    let n1 = t.mk(.Argument)
+    let n2 = t.empty_tok()
+    t.set_tok(n1, .AmpersandTkn, n2)
+    let n3 = t.mk(.ExprVariable)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"$var")
+    t.set_child(n3, .Name, n4)
+    t.set_child(n1, .Expr, n3)
+    format(mut t, n1, .Php, 0)
+    fcheck(print(t, n1, .Php), b"&$var")
+}
+
+test "test_formatter_argument_variadic" {
+    let t = Tree.new([])
+    let n1 = t.mk(.Argument)
+    let n2 = t.empty_tok()
+    t.set_tok(n1, .VariadicTkn, n2)
+    let n3 = t.mk(.ExprVariable)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"$var")
+    t.set_child(n3, .Name, n4)
+    t.set_child(n1, .Expr, n3)
+    format(mut t, n1, .Php, 0)
+    fcheck(print(t, n1, .Php), b"...$var")
+}
+
+test "test_formatter_stmt_break" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtBreak)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"break;")
+}
+
+test "test_formatter_stmt_break_expr" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtBreak)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$var")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"break $var;")
+}
+
+test "test_formatter_case" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtCase)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$var")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Cond, n2)
+    let n4 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n4])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"case $var:\n        ;")
+}
+
+test "test_formatter_catch" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtCatch)
+    let n2 = t.mk(.Name)
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"foo")
+    t.set_children(n2, .Parts, [n3])
+    let n4 = t.mk(.Name)
+    let n5 = t.mk(.NamePart)
+    t.set_str(n5, .Value, b"bar")
+    t.set_children(n4, .Parts, [n5])
+    t.set_children(n1, .Types, [n2, n4])
+    let n6 = t.mk(.ExprVariable)
+    let n7 = t.mk(.Identifier)
+    t.set_str(n7, .Value, b"$baz")
+    t.set_child(n6, .Name, n7)
+    t.set_child(n1, .Var, n6)
+    let n8 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n8])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"catch (foo | bar $baz) {\n        ;\n    }")
+}
+
+test "test_formatter_class" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtClass)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"foo")
+    t.set_child(n1, .Name, n2)
+    let n3 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n3])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"class foo {\n        ;\n    }")
+}
+
+test "test_formatter_class_modifier" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtClass)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"final")
+    t.set_children(n1, .Modifiers, [n2])
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"foo")
+    t.set_child(n1, .Name, n3)
+    let n4 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n4])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"final class foo {\n        ;\n    }")
+}
+
+test "test_formatter_class_anonymous" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtClass)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"foo")
+    t.set_child(n1, .Name, n2)
+    let n3 = t.mk(.Argument)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$a")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n3, .Expr, n4)
+    let n6 = t.mk(.Argument)
+    let n7 = t.mk(.ExprVariable)
+    let n8 = t.mk(.Identifier)
+    t.set_str(n8, .Value, b"$b")
+    t.set_child(n7, .Name, n8)
+    t.set_child(n6, .Expr, n7)
+    t.set_children(n1, .Args, [n3, n6])
+    let n9 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n9])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"class foo($a, $b) {\n        ;\n    }")
+}
+
+test "test_formatter_class_extends" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtClass)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"foo")
+    t.set_child(n1, .Name, n2)
+    let n3 = t.mk(.Name)
+    let n4 = t.mk(.NamePart)
+    t.set_str(n4, .Value, b"bar")
+    t.set_children(n3, .Parts, [n4])
+    t.set_child(n1, .Extends, n3)
+    let n5 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n5])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"class foo extends bar {\n        ;\n    }")
+}
+
+test "test_formatter_class_implements" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtClass)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"foo")
+    t.set_child(n1, .Name, n2)
+    let n3 = t.mk(.Name)
+    let n4 = t.mk(.NamePart)
+    t.set_str(n4, .Value, b"bar")
+    t.set_children(n3, .Parts, [n4])
+    t.set_children(n1, .Implements, [n3])
+    let n5 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n5])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"class foo implements bar {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_class_const_list" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtClassConstList)
+    let n2 = t.mk(.StmtConstant)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"foo")
+    t.set_child(n2, .Name, n3)
+    let n4 = t.mk(.ScalarString)
+    t.set_str(n4, .Value, b"'foo'")
+    t.set_child(n2, .Expr, n4)
+    let n5 = t.mk(.StmtConstant)
+    let n6 = t.mk(.Identifier)
+    t.set_str(n6, .Value, b"bar")
+    t.set_child(n5, .Name, n6)
+    let n7 = t.mk(.ScalarString)
+    t.set_str(n7, .Value, b"'bar'")
+    t.set_child(n5, .Expr, n7)
+    t.set_children(n1, .Consts, [n2, n5])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"const foo = 'foo', bar = 'bar';")
+}
+
+test "test_formatter_stmt_class_const_list_modifier" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtClassConstList)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"public")
+    t.set_children(n1, .Modifiers, [n2])
+    let n3 = t.mk(.StmtConstant)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"foo")
+    t.set_child(n3, .Name, n4)
+    let n5 = t.mk(.ScalarString)
+    t.set_str(n5, .Value, b"'foo'")
+    t.set_child(n3, .Expr, n5)
+    let n6 = t.mk(.StmtConstant)
+    let n7 = t.mk(.Identifier)
+    t.set_str(n7, .Value, b"bar")
+    t.set_child(n6, .Name, n7)
+    let n8 = t.mk(.ScalarString)
+    t.set_str(n8, .Value, b"'bar'")
+    t.set_child(n6, .Expr, n8)
+    t.set_children(n1, .Consts, [n3, n6])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"public const foo = 'foo', bar = 'bar';")
+}
+
+test "test_formatter_class_method" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtClassMethod)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"foo")
+    t.set_child(n1, .Name, n2)
+    let n3 = t.mk(.StmtNop)
+    t.set_child(n1, .Stmt, n3)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"function foo() ;")
+}
+
+test "test_formatter_class_method_modifier" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtClassMethod)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"public")
+    t.set_children(n1, .Modifiers, [n2])
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"foo")
+    t.set_child(n1, .Name, n3)
+    let n4 = t.mk(.StmtStmtList)
+    let n5 = t.mk(.StmtNop)
+    t.set_children(n4, .Stmts, [n5])
+    t.set_child(n1, .Stmt, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"public function foo() {\n        ;\n    }")
+}
+
+test "test_formatter_class_method_ref" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtClassMethod)
+    let n2 = t.empty_tok()
+    t.set_tok(n1, .AmpersandTkn, n2)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"foo")
+    t.set_child(n1, .Name, n3)
+    let n4 = t.mk(.StmtStmtList)
+    let n5 = t.mk(.StmtNop)
+    t.set_children(n4, .Stmts, [n5])
+    t.set_child(n1, .Stmt, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"function &foo() {\n        ;\n    }")
+}
+
+test "test_formatter_class_method_params" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtClassMethod)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"foo")
+    t.set_child(n1, .Name, n2)
+    let n3 = t.mk(.Parameter)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$a")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n3, .Var, n4)
+    let n6 = t.mk(.Parameter)
+    let n7 = t.mk(.ExprVariable)
+    let n8 = t.mk(.Identifier)
+    t.set_str(n8, .Value, b"$b")
+    t.set_child(n7, .Name, n8)
+    t.set_child(n6, .Var, n7)
+    t.set_children(n1, .Params, [n3, n6])
+    let n9 = t.mk(.StmtStmtList)
+    let n10 = t.mk(.StmtNop)
+    t.set_children(n9, .Stmts, [n10])
+    t.set_child(n1, .Stmt, n9)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"function foo($a, $b) {\n        ;\n    }")
+}
+
+test "test_formatter_class_method_return_type" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtClassMethod)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"foo")
+    t.set_child(n1, .Name, n2)
+    let n3 = t.mk(.Name)
+    let n4 = t.mk(.NamePart)
+    t.set_str(n4, .Value, b"bar")
+    t.set_children(n3, .Parts, [n4])
+    t.set_child(n1, .ReturnType, n3)
+    let n5 = t.mk(.StmtStmtList)
+    let n6 = t.mk(.StmtNop)
+    t.set_children(n5, .Stmts, [n6])
+    t.set_child(n1, .Stmt, n5)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"function foo(): bar {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_const_list" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtConstList)
+    let n2 = t.mk(.StmtConstant)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"foo")
+    t.set_child(n2, .Name, n3)
+    let n4 = t.mk(.ScalarString)
+    t.set_str(n4, .Value, b"'foo'")
+    t.set_child(n2, .Expr, n4)
+    let n5 = t.mk(.StmtConstant)
+    let n6 = t.mk(.Identifier)
+    t.set_str(n6, .Value, b"bar")
+    t.set_child(n5, .Name, n6)
+    let n7 = t.mk(.ScalarString)
+    t.set_str(n7, .Value, b"'bar'")
+    t.set_child(n5, .Expr, n7)
+    t.set_children(n1, .Consts, [n2, n5])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"const foo = 'foo', bar = 'bar';")
+}
+
+test "test_formatter_stmt_constant" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtConstant)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"foo")
+    t.set_child(n1, .Name, n2)
+    let n3 = t.mk(.ScalarString)
+    t.set_str(n3, .Value, b"'bar'")
+    t.set_child(n1, .Expr, n3)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"foo = 'bar'")
+}
+
+test "test_formatter_stmt_continue" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtContinue)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"continue;")
+}
+
+test "test_formatter_stmt_continue_expr" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtContinue)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$var")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"continue $var;")
+}
+
+test "test_formatter_stmt_declare" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtDeclare)
+    let n2 = t.mk(.StmtNop)
+    t.set_child(n1, .Stmt, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"declare() ;")
+}
+
+test "test_formatter_stmt_declare_consts" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtDeclare)
+    let n2 = t.mk(.StmtConstant)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"foo")
+    t.set_child(n2, .Name, n3)
+    let n4 = t.mk(.ScalarString)
+    t.set_str(n4, .Value, b"'foo'")
+    t.set_child(n2, .Expr, n4)
+    let n5 = t.mk(.StmtConstant)
+    let n6 = t.mk(.Identifier)
+    t.set_str(n6, .Value, b"bar")
+    t.set_child(n5, .Name, n6)
+    let n7 = t.mk(.ScalarString)
+    t.set_str(n7, .Value, b"'bar'")
+    t.set_child(n5, .Expr, n7)
+    t.set_children(n1, .Consts, [n2, n5])
+    let n8 = t.mk(.StmtStmtList)
+    let n9 = t.mk(.StmtNop)
+    t.set_children(n8, .Stmts, [n9])
+    t.set_child(n1, .Stmt, n8)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"declare(foo = 'foo', bar = 'bar') {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_default" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtDefault)
+    let n2 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n2])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"default:\n        ;")
+}
+
+test "test_formatter_stmt_do" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtDo)
+    let n2 = t.mk(.StmtStmtList)
+    let n3 = t.mk(.StmtNop)
+    t.set_children(n2, .Stmts, [n3])
+    t.set_child(n1, .Stmt, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$var")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Cond, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"do {\n        ;\n    } while($var);")
+}
+
+test "test_formatter_stmt_echo" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtEcho)
+    let n2 = t.mk(.ScalarString)
+    t.set_str(n2, .Value, b"'foo'")
+    let n3 = t.mk(.ScalarString)
+    t.set_str(n3, .Value, b"'bar'")
+    t.set_children(n1, .Exprs, [n2, n3])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"echo 'foo', 'bar';")
+}
+
+test "test_formatter_stmt_else" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtElse)
+    let n2 = t.mk(.StmtStmtList)
+    let n3 = t.mk(.StmtNop)
+    t.set_children(n2, .Stmts, [n3])
+    t.set_child(n1, .Stmt, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"else {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_else_if" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtElseIf)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$var")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Cond, n2)
+    let n4 = t.mk(.StmtStmtList)
+    let n5 = t.mk(.StmtNop)
+    t.set_children(n4, .Stmts, [n5])
+    t.set_child(n1, .Stmt, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"elseif ($var) {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_expression" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtExpression)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$var")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$var;")
+}
+
+test "test_formatter_stmt_finally" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtFinally)
+    let n2 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n2])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"finally {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_for" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtFor)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_children(n1, .Init, [n2, n4])
+    let n6 = t.mk(.ExprVariable)
+    let n7 = t.mk(.Identifier)
+    t.set_str(n7, .Value, b"$foo")
+    t.set_child(n6, .Name, n7)
+    let n8 = t.mk(.ExprVariable)
+    let n9 = t.mk(.Identifier)
+    t.set_str(n9, .Value, b"$bar")
+    t.set_child(n8, .Name, n9)
+    t.set_children(n1, .Cond, [n6, n8])
+    let n10 = t.mk(.ExprVariable)
+    let n11 = t.mk(.Identifier)
+    t.set_str(n11, .Value, b"$foo")
+    t.set_child(n10, .Name, n11)
+    let n12 = t.mk(.ExprVariable)
+    let n13 = t.mk(.Identifier)
+    t.set_str(n13, .Value, b"$bar")
+    t.set_child(n12, .Name, n13)
+    t.set_children(n1, .Loop, [n10, n12])
+    let n14 = t.mk(.StmtStmtList)
+    let n15 = t.mk(.StmtNop)
+    t.set_children(n14, .Stmts, [n15])
+    t.set_child(n1, .Stmt, n14)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"for($foo, $bar; $foo, $bar; $foo, $bar) {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_foreach" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtForeach)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$val")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Var, n4)
+    let n6 = t.mk(.StmtStmtList)
+    let n7 = t.mk(.StmtNop)
+    t.set_children(n6, .Stmts, [n7])
+    t.set_child(n1, .Stmt, n6)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"foreach($foo as $val) {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_foreach_reference" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtForeach)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    let n4 = t.empty_tok()
+    t.set_tok(n1, .AmpersandTkn, n4)
+    let n5 = t.mk(.ExprVariable)
+    let n6 = t.mk(.Identifier)
+    t.set_str(n6, .Value, b"$val")
+    t.set_child(n5, .Name, n6)
+    t.set_child(n1, .Var, n5)
+    let n7 = t.mk(.StmtStmtList)
+    let n8 = t.mk(.StmtNop)
+    t.set_children(n7, .Stmts, [n8])
+    t.set_child(n1, .Stmt, n7)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"foreach($foo as &$val) {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_foreach_key" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtForeach)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$key")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Key, n4)
+    let n6 = t.mk(.ExprVariable)
+    let n7 = t.mk(.Identifier)
+    t.set_str(n7, .Value, b"$val")
+    t.set_child(n6, .Name, n7)
+    t.set_child(n1, .Var, n6)
+    let n8 = t.mk(.StmtStmtList)
+    let n9 = t.mk(.StmtNop)
+    t.set_children(n8, .Stmts, [n9])
+    t.set_child(n1, .Stmt, n8)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"foreach($foo as $key => $val) {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_function" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtFunction)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"foo")
+    t.set_child(n1, .Name, n2)
+    let n3 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n3])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"function foo() {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_function_ref" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtFunction)
+    let n2 = t.empty_tok()
+    t.set_tok(n1, .AmpersandTkn, n2)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"foo")
+    t.set_child(n1, .Name, n3)
+    let n4 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n4])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"function &foo() {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_function_params" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtFunction)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"foo")
+    t.set_child(n1, .Name, n2)
+    let n3 = t.mk(.Parameter)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$a")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n3, .Var, n4)
+    let n6 = t.mk(.Parameter)
+    let n7 = t.mk(.ExprVariable)
+    let n8 = t.mk(.Identifier)
+    t.set_str(n8, .Value, b"$b")
+    t.set_child(n7, .Name, n8)
+    t.set_child(n6, .Var, n7)
+    t.set_children(n1, .Params, [n3, n6])
+    let n9 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n9])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"function foo($a, $b) {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_function_return_type" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtFunction)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"foo")
+    t.set_child(n1, .Name, n2)
+    let n3 = t.mk(.Name)
+    let n4 = t.mk(.NamePart)
+    t.set_str(n4, .Value, b"bar")
+    t.set_children(n3, .Parts, [n4])
+    t.set_child(n1, .ReturnType, n3)
+    let n5 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n5])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"function foo(): bar {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_global" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtGlobal)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$a")
+    t.set_child(n2, .Name, n3)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$b")
+    t.set_child(n4, .Name, n5)
+    t.set_children(n1, .Vars, [n2, n4])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"global $a, $b;")
+}
+
+test "test_formatter_stmt_goto" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtGoto)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"FOO")
+    t.set_child(n1, .Label, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"goto FOO;")
+}
+
+test "test_formatter_stmt_halt_compiler" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtHaltCompiler)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"__halt_compiler();")
+}
+
+test "test_formatter_stmt_if" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtIf)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Cond, n2)
+    let n4 = t.mk(.StmtStmtList)
+    let n5 = t.mk(.StmtNop)
+    t.set_children(n4, .Stmts, [n5])
+    t.set_child(n1, .Stmt, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"if ($foo) {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_if_else_if" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtIf)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Cond, n2)
+    let n4 = t.mk(.StmtStmtList)
+    let n5 = t.mk(.StmtNop)
+    t.set_children(n4, .Stmts, [n5])
+    t.set_child(n1, .Stmt, n4)
+    let n6 = t.mk(.StmtElseIf)
+    let n7 = t.mk(.ExprVariable)
+    let n8 = t.mk(.Identifier)
+    t.set_str(n8, .Value, b"$bar")
+    t.set_child(n7, .Name, n8)
+    t.set_child(n6, .Cond, n7)
+    let n9 = t.mk(.StmtStmtList)
+    let n10 = t.mk(.StmtNop)
+    t.set_children(n9, .Stmts, [n10])
+    t.set_child(n6, .Stmt, n9)
+    let n11 = t.mk(.StmtElseIf)
+    let n12 = t.mk(.ExprVariable)
+    let n13 = t.mk(.Identifier)
+    t.set_str(n13, .Value, b"$baz")
+    t.set_child(n12, .Name, n13)
+    t.set_child(n11, .Cond, n12)
+    let n14 = t.mk(.StmtStmtList)
+    let n15 = t.mk(.StmtNop)
+    t.set_children(n14, .Stmts, [n15])
+    t.set_child(n11, .Stmt, n14)
+    t.set_children(n1, .ElseIf, [n6, n11])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"if ($foo) {\n        ;\n    } elseif ($bar) {\n        ;\n    } elseif ($baz) {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_if_else" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtIf)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Cond, n2)
+    let n4 = t.mk(.StmtStmtList)
+    let n5 = t.mk(.StmtNop)
+    t.set_children(n4, .Stmts, [n5])
+    t.set_child(n1, .Stmt, n4)
+    let n6 = t.mk(.StmtElse)
+    let n7 = t.mk(.StmtStmtList)
+    let n8 = t.mk(.StmtNop)
+    t.set_children(n7, .Stmts, [n8])
+    t.set_child(n6, .Stmt, n7)
+    t.set_child(n1, .Else, n6)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"if ($foo) {\n        ;\n    } else {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_inline_html" {
+    let t = Tree.new([])
+    let n1 = t.mk(.Root)
+    let n2 = t.mk(.StmtStmtList)
+    let n3 = t.mk(.StmtNop)
+    let n4 = t.mk(.StmtInlineHtml)
+    t.set_str(n4, .Value, b"<div></div>")
+    let n5 = t.mk(.StmtEcho)
+    let n6 = t.mk(.ExprVariable)
+    let n7 = t.mk(.Identifier)
+    t.set_str(n7, .Value, b"$foo")
+    t.set_child(n6, .Name, n7)
+    t.set_children(n5, .Exprs, [n6])
+    let n8 = t.mk(.StmtInlineHtml)
+    t.set_str(n8, .Value, b"<div></div>")
+    let n9 = t.mk(.StmtNop)
+    t.set_children(n2, .Stmts, [n3, n4, n5, n8, n9])
+    t.set_children(n1, .Stmts, [n2])
+    format(mut t, n1, .Html, 0)
+    fcheck(print(t, n1, .Html), b"<?php\n\n{\n    ;?><div></div><?php\n    echo $foo;?><div></div><?php\n    ;\n}")
+}
+
+test "test_formatter_root_starting_with_inline_html" {
+    let t = Tree.new([])
+    let n1 = t.mk(.Root)
+    let n2 = t.mk(.StmtInlineHtml)
+    t.set_str(n2, .Value, b"<b>")
+    let n3 = t.mk(.StmtInlineHtml)
+    t.set_str(n3, .Value, b"<i>")
+    let n4 = t.mk(.StmtEcho)
+    let n5 = t.mk(.ExprVariable)
+    let n6 = t.mk(.Identifier)
+    t.set_str(n6, .Value, b"$foo")
+    t.set_child(n5, .Name, n6)
+    t.set_children(n4, .Exprs, [n5])
+    let n7 = t.mk(.StmtInlineHtml)
+    t.set_str(n7, .Value, b"</b>")
+    t.set_children(n1, .Stmts, [n2, n3, n4, n7])
+    format(mut t, n1, .Html, 0)
+    fcheck(print(t, n1, .Html), b"<b><i><?php\necho $foo;?></b>")
+}
+
+test "test_formatter_stmt_interface" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtInterface)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"foo")
+    t.set_child(n1, .Name, n2)
+    let n3 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n3])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"interface foo {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_interface_extends" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtInterface)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"foo")
+    t.set_child(n1, .Name, n2)
+    let n3 = t.mk(.Name)
+    let n4 = t.mk(.NamePart)
+    t.set_str(n4, .Value, b"bar")
+    t.set_children(n3, .Parts, [n4])
+    t.set_children(n1, .Extends, [n3])
+    let n5 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n5])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"interface foo extends bar {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_label" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtLabel)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"FOO")
+    t.set_child(n1, .Name, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"FOO:")
+}
+
+test "test_formatter_stmt_namespace_name" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtNamespace)
+    let n2 = t.mk(.Name)
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"foo")
+    t.set_children(n2, .Parts, [n3])
+    t.set_child(n1, .Name, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"namespace foo;")
+}
+
+test "test_formatter_stmt_namespace_stmts" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtNamespace)
+    let n2 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n2])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"namespace {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_nop" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtNop)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b";")
+}
+
+test "test_formatter_stmt_property" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtProperty)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"$foo")
+    t.set_child(n1, .Var, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo")
+}
+
+test "test_formatter_stmt_property_expr" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtProperty)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"$foo")
+    t.set_child(n1, .Var, n2)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$bar")
+    t.set_child(n1, .Expr, n3)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo = $bar")
+}
+
+test "test_formatter_stmt_property_list" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtPropertyList)
+    let n2 = t.mk(.StmtProperty)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Var, n3)
+    let n4 = t.mk(.StmtProperty)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Var, n5)
+    t.set_children(n1, .Props, [n2, n4])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo, $bar;")
+}
+
+test "test_formatter_stmt_property_list_hooks" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtPropertyList)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"public")
+    t.set_children(n1, .Modifiers, [n2])
+    let n3 = t.mk(.StmtProperty)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"$foo")
+    t.set_child(n3, .Var, n4)
+    t.set_children(n1, .Props, [n3])
+    let n5 = t.mk(.PropertyHook)
+    let n6 = t.mk(.Identifier)
+    t.set_str(n6, .Value, b"get")
+    t.set_child(n5, .Name, n6)
+    let n7 = t.mk(.Identifier)
+    t.set_str(n7, .Value, b"$bar")
+    t.set_child(n5, .Expr, n7)
+    let n8 = t.mk(.PropertyHook)
+    let n9 = t.mk(.Identifier)
+    t.set_str(n9, .Value, b"set")
+    t.set_child(n8, .Name, n9)
+    let n10 = t.mk(.Parameter)
+    let n11 = t.mk(.Identifier)
+    t.set_str(n11, .Value, b"$value")
+    t.set_child(n10, .Var, n11)
+    t.set_children(n8, .Params, [n10])
+    let n12 = t.mk(.StmtStmtList)
+    let n13 = t.mk(.StmtNop)
+    t.set_children(n12, .Stmts, [n13])
+    t.set_child(n8, .Stmt, n12)
+    let n14 = t.mk(.PropertyHook)
+    let n15 = t.mk(.Identifier)
+    t.set_str(n15, .Value, b"final")
+    t.set_children(n14, .Modifiers, [n15])
+    let n16 = t.mk(.Identifier)
+    t.set_str(n16, .Value, b"get")
+    t.set_child(n14, .Name, n16)
+    t.set_children(n1, .Hooks, [n5, n8, n14])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"public $foo {\n        get => $bar;\n        set($value) {\n            ;\n        }\n        final get;\n    }")
+}
+
+test "test_formatter_stmt_property_list_modifiers" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtPropertyList)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"public")
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"static")
+    t.set_children(n1, .Modifiers, [n2, n3])
+    let n4 = t.mk(.StmtProperty)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$foo")
+    t.set_child(n4, .Var, n5)
+    let n6 = t.mk(.StmtProperty)
+    let n7 = t.mk(.Identifier)
+    t.set_str(n7, .Value, b"$bar")
+    t.set_child(n6, .Var, n7)
+    t.set_children(n1, .Props, [n4, n6])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"public static $foo, $bar;")
+}
+
+test "test_formatter_stmt_property_list_type" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtPropertyList)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"array")
+    t.set_child(n1, .Type, n2)
+    let n3 = t.mk(.StmtProperty)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"$foo")
+    t.set_child(n3, .Var, n4)
+    let n5 = t.mk(.StmtProperty)
+    let n6 = t.mk(.Identifier)
+    t.set_str(n6, .Value, b"$bar")
+    t.set_child(n5, .Var, n6)
+    t.set_children(n1, .Props, [n3, n5])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"array $foo, $bar;")
+}
+
+test "test_formatter_stmt_return" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtReturn)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"return;")
+}
+
+test "test_formatter_stmt_return_expr" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtReturn)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"$foo")
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"return $foo;")
+}
+
+test "test_formatter_stmt_static" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtStatic)
+    let n2 = t.mk(.StmtStaticVar)
+    let n3 = t.mk(.ExprVariable)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"$a")
+    t.set_child(n3, .Name, n4)
+    t.set_child(n2, .Var, n3)
+    let n5 = t.mk(.StmtStaticVar)
+    let n6 = t.mk(.ExprVariable)
+    let n7 = t.mk(.Identifier)
+    t.set_str(n7, .Value, b"$b")
+    t.set_child(n6, .Name, n7)
+    t.set_child(n5, .Var, n6)
+    t.set_children(n1, .Vars, [n2, n5])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"static $a, $b;")
+}
+
+test "test_formatter_stmt_static_var" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtStaticVar)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo")
+}
+
+test "test_formatter_stmt_static_var_expr" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtStaticVar)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"$bar")
+    t.set_child(n1, .Expr, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo = $bar")
+}
+
+test "test_formatter_stmt_stmt_list" {
+    let t = Tree.new([])
+    let n1 = t.mk(.Root)
+    let n2 = t.mk(.StmtStmtList)
+    let n3 = t.mk(.StmtStmtList)
+    let n4 = t.mk(.StmtNop)
+    t.set_children(n3, .Stmts, [n4])
+    t.set_children(n2, .Stmts, [n3])
+    t.set_children(n1, .Stmts, [n2])
+    format(mut t, n1, .Html, 0)
+    fcheck(print(t, n1, .Html), b"<?php\n\n{\n    {\n        ;\n    }\n}")
+}
+
+test "test_formatter_stmt_switch" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtSwitch)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Cond, n2)
+    let n4 = t.mk(.StmtCase)
+    let n5 = t.mk(.ScalarString)
+    t.set_str(n5, .Value, b"'bar'")
+    t.set_child(n4, .Cond, n5)
+    let n6 = t.mk(.StmtBreak)
+    t.set_children(n4, .Stmts, [n6])
+    let n7 = t.mk(.StmtDefault)
+    let n8 = t.mk(.StmtNop)
+    t.set_children(n7, .Stmts, [n8])
+    t.set_children(n1, .Cases, [n4, n7])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"switch($foo) {\n        case 'bar':\n            break;\n        default:\n            ;\n    }")
+}
+
+test "test_formatter_stmt_throw" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtThrow)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"throw $foo;")
+}
+
+test "test_formatter_stmt_trait" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtTrait)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"foo")
+    t.set_child(n1, .Name, n2)
+    let n3 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n3])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"trait foo {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_trait_use" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtTraitUse)
+    let n2 = t.mk(.Name)
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"foo")
+    t.set_children(n2, .Parts, [n3])
+    let n4 = t.mk(.Name)
+    let n5 = t.mk(.NamePart)
+    t.set_str(n5, .Value, b"bar")
+    t.set_children(n4, .Parts, [n5])
+    t.set_children(n1, .Traits, [n2, n4])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"use foo, bar;")
+}
+
+test "test_formatter_stmt_trait_use_adaptations" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtTraitUse)
+    let n2 = t.mk(.Name)
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"foo")
+    t.set_children(n2, .Parts, [n3])
+    let n4 = t.mk(.Name)
+    let n5 = t.mk(.NamePart)
+    t.set_str(n5, .Value, b"bar")
+    t.set_children(n4, .Parts, [n5])
+    t.set_children(n1, .Traits, [n2, n4])
+    let n6 = t.mk(.StmtTraitUseAlias)
+    let n7 = t.mk(.Identifier)
+    t.set_str(n7, .Value, b"foo")
+    t.set_child(n6, .Method, n7)
+    let n8 = t.mk(.Identifier)
+    t.set_str(n8, .Value, b"baz")
+    t.set_child(n6, .Alias, n8)
+    t.set_children(n1, .Adaptations, [n6])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"use foo, bar {\n        foo as baz;\n    }")
+}
+
+test "test_formatter_stmt_trait_use_alias" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtTraitUseAlias)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"foo")
+    t.set_child(n1, .Method, n2)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"public")
+    t.set_child(n1, .Modifier, n3)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"bar")
+    t.set_child(n1, .Alias, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"foo as public bar;")
+}
+
+test "test_formatter_stmt_trait_use_alias_trait" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtTraitUseAlias)
+    let n2 = t.mk(.Name)
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"foo")
+    t.set_children(n2, .Parts, [n3])
+    t.set_child(n1, .Trait, n2)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"bar")
+    t.set_child(n1, .Method, n4)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"public")
+    t.set_child(n1, .Modifier, n5)
+    let n6 = t.mk(.Identifier)
+    t.set_str(n6, .Value, b"baz")
+    t.set_child(n1, .Alias, n6)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"foo::bar as public baz;")
+}
+
+test "test_formatter_stmt_trait_use_alias_alias" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtTraitUseAlias)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"foo")
+    t.set_child(n1, .Method, n2)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"bar")
+    t.set_child(n1, .Alias, n3)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"foo as bar;")
+}
+
+test "test_formatter_stmt_trait_use_alias_modifier" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtTraitUseAlias)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"foo")
+    t.set_child(n1, .Method, n2)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"public")
+    t.set_child(n1, .Modifier, n3)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"foo as public;")
+}
+
+test "test_formatter_stmt_trait_use_precedence" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtTraitUsePrecedence)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"foo")
+    t.set_child(n1, .Method, n2)
+    let n3 = t.mk(.Name)
+    let n4 = t.mk(.NamePart)
+    t.set_str(n4, .Value, b"bar")
+    t.set_children(n3, .Parts, [n4])
+    let n5 = t.mk(.Name)
+    let n6 = t.mk(.NamePart)
+    t.set_str(n6, .Value, b"baz")
+    t.set_children(n5, .Parts, [n6])
+    t.set_children(n1, .Insteadof, [n3, n5])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"foo insteadof bar, baz;")
+}
+
+test "test_formatter_stmt_trait_use_precedence_trait" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtTraitUsePrecedence)
+    let n2 = t.mk(.Name)
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"foo")
+    t.set_children(n2, .Parts, [n3])
+    t.set_child(n1, .Trait, n2)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"bar")
+    t.set_child(n1, .Method, n4)
+    let n5 = t.mk(.Name)
+    let n6 = t.mk(.NamePart)
+    t.set_str(n6, .Value, b"baz")
+    t.set_children(n5, .Parts, [n6])
+    t.set_children(n1, .Insteadof, [n5])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"foo::bar insteadof baz;")
+}
+
+test "test_formatter_stmt_try" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtTry)
+    let n2 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n2])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"try {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_try_catch" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtTry)
+    let n2 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n2])
+    let n3 = t.mk(.StmtCatch)
+    let n4 = t.mk(.Name)
+    let n5 = t.mk(.NamePart)
+    t.set_str(n5, .Value, b"foo")
+    t.set_children(n4, .Parts, [n5])
+    t.set_children(n3, .Types, [n4])
+    let n6 = t.mk(.ExprVariable)
+    let n7 = t.mk(.Identifier)
+    t.set_str(n7, .Value, b"$bar")
+    t.set_child(n6, .Name, n7)
+    t.set_child(n3, .Var, n6)
+    let n8 = t.mk(.StmtNop)
+    t.set_children(n3, .Stmts, [n8])
+    let n9 = t.mk(.StmtCatch)
+    let n10 = t.mk(.Name)
+    let n11 = t.mk(.NamePart)
+    t.set_str(n11, .Value, b"foo")
+    t.set_children(n10, .Parts, [n11])
+    t.set_children(n9, .Types, [n10])
+    let n12 = t.mk(.ExprVariable)
+    let n13 = t.mk(.Identifier)
+    t.set_str(n13, .Value, b"$bar")
+    t.set_child(n12, .Name, n13)
+    t.set_child(n9, .Var, n12)
+    let n14 = t.mk(.StmtNop)
+    t.set_children(n9, .Stmts, [n14])
+    t.set_children(n1, .Catches, [n3, n9])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"try {\n        ;\n    } catch (foo $bar) {\n        ;\n    } catch (foo $bar) {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_try_finally" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtTry)
+    let n2 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n2])
+    let n3 = t.mk(.StmtFinally)
+    let n4 = t.mk(.StmtNop)
+    t.set_children(n3, .Stmts, [n4])
+    t.set_child(n1, .Finally, n3)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"try {\n        ;\n    } finally {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_unset" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtUnset)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$a")
+    t.set_child(n2, .Name, n3)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$b")
+    t.set_child(n4, .Name, n5)
+    t.set_children(n1, .Vars, [n2, n4])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"unset($a, $b);")
+}
+
+test "test_formatter_stmt_use" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtUseList)
+    let n2 = t.mk(.StmtUse)
+    let n3 = t.mk(.Name)
+    let n4 = t.mk(.NamePart)
+    t.set_str(n4, .Value, b"foo")
+    t.set_children(n3, .Parts, [n4])
+    t.set_child(n2, .Uses, n3)
+    let n5 = t.mk(.StmtUse)
+    let n6 = t.mk(.Name)
+    let n7 = t.mk(.NamePart)
+    t.set_str(n7, .Value, b"bar")
+    t.set_children(n6, .Parts, [n7])
+    t.set_child(n5, .Uses, n6)
+    t.set_children(n1, .Uses, [n2, n5])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"use foo, bar;")
+}
+
+test "test_formatter_stmt_use_type" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtUseList)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"function")
+    t.set_child(n1, .Type, n2)
+    let n3 = t.mk(.StmtUse)
+    let n4 = t.mk(.Name)
+    let n5 = t.mk(.NamePart)
+    t.set_str(n5, .Value, b"foo")
+    t.set_children(n4, .Parts, [n5])
+    t.set_child(n3, .Uses, n4)
+    t.set_children(n1, .Uses, [n3])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"use function foo;")
+}
+
+test "test_formatter_stmt_group_use" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtGroupUseList)
+    let n2 = t.mk(.Name)
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"foo")
+    t.set_children(n2, .Parts, [n3])
+    t.set_child(n1, .Prefix, n2)
+    let n4 = t.mk(.StmtUse)
+    let n5 = t.mk(.Name)
+    let n6 = t.mk(.NamePart)
+    t.set_str(n6, .Value, b"bar")
+    t.set_children(n5, .Parts, [n6])
+    t.set_child(n4, .Uses, n5)
+    let n7 = t.mk(.StmtUse)
+    let n8 = t.mk(.Name)
+    let n9 = t.mk(.NamePart)
+    t.set_str(n9, .Value, b"baz")
+    t.set_children(n8, .Parts, [n9])
+    t.set_child(n7, .Uses, n8)
+    t.set_children(n1, .Uses, [n4, n7])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"use foo\\{bar, baz};")
+}
+
+test "test_formatter_stmt_group_use_type" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtGroupUseList)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"function")
+    t.set_child(n1, .Type, n2)
+    let n3 = t.mk(.Name)
+    let n4 = t.mk(.NamePart)
+    t.set_str(n4, .Value, b"foo")
+    t.set_children(n3, .Parts, [n4])
+    t.set_child(n1, .Prefix, n3)
+    let n5 = t.mk(.StmtUse)
+    let n6 = t.mk(.Name)
+    let n7 = t.mk(.NamePart)
+    t.set_str(n7, .Value, b"bar")
+    t.set_children(n6, .Parts, [n7])
+    t.set_child(n5, .Uses, n6)
+    let n8 = t.mk(.StmtUse)
+    let n9 = t.mk(.Name)
+    let n10 = t.mk(.NamePart)
+    t.set_str(n10, .Value, b"baz")
+    t.set_children(n9, .Parts, [n10])
+    t.set_child(n8, .Uses, n9)
+    t.set_children(n1, .Uses, [n5, n8])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"use function foo\\{bar, baz};")
+}
+
+test "test_formatter_stmt_use_declaration" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtUse)
+    let n2 = t.mk(.Name)
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"foo")
+    t.set_children(n2, .Parts, [n3])
+    t.set_child(n1, .Uses, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"foo")
+}
+
+test "test_formatter_stmt_use_declaration_type" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtUse)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"function")
+    t.set_child(n1, .Type, n2)
+    let n3 = t.mk(.Name)
+    let n4 = t.mk(.NamePart)
+    t.set_str(n4, .Value, b"foo")
+    t.set_children(n3, .Parts, [n4])
+    t.set_child(n1, .Uses, n3)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"function foo")
+}
+
+test "test_formatter_stmt_use_declaration_alias" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtUse)
+    let n2 = t.mk(.Name)
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"foo")
+    t.set_children(n2, .Parts, [n3])
+    t.set_child(n1, .Uses, n2)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"bar")
+    t.set_child(n1, .Alias, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"foo as bar")
+}
+
+test "test_formatter_stmt_while" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtWhile)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Cond, n2)
+    let n4 = t.mk(.StmtNop)
+    t.set_child(n1, .Stmt, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"while($foo) ;")
+}
+
+test "test_formatter_expr_array" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprArray)
+    let n2 = t.mk(.ExprArrayItem)
+    let n3 = t.mk(.ExprVariable)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"$a")
+    t.set_child(n3, .Name, n4)
+    t.set_child(n2, .Val, n3)
+    let n5 = t.mk(.ExprArrayItem)
+    let n6 = t.mk(.ExprVariable)
+    let n7 = t.mk(.Identifier)
+    t.set_str(n7, .Value, b"$b")
+    t.set_child(n6, .Name, n7)
+    t.set_child(n5, .Val, n6)
+    t.set_children(n1, .Items, [n2, n5])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"array($a, $b)")
+}
+
+test "test_formatter_expr_array_empty" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprArray)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"array()")
+}
+
+test "test_formatter_expr_array_dim_fetch" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprArrayDimFetch)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Dim, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo[$bar]")
+}
+
+test "test_formatter_expr_array_dim_fetch_without_dim" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprArrayDimFetch)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo[]")
+}
+
+test "test_formatter_expr_array_item" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprArrayItem)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Val, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo")
+}
+
+test "test_formatter_expr_array_item_key" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprArrayItem)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Key, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Val, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo => $bar")
+}
+
+test "test_formatter_expr_array_item_variadic" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprArrayItem)
+    let n2 = t.empty_tok()
+    t.set_tok(n1, .EllipsisTkn, n2)
+    let n3 = t.mk(.ExprVariable)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"$foo")
+    t.set_child(n3, .Name, n4)
+    t.set_child(n1, .Val, n3)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"...$foo")
+}
+
+test "test_formatter_expr_arrow_function" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprArrowFunction)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"fn() => $foo")
+}
+
+test "test_formatter_expr_arrow_function_ref" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprArrowFunction)
+    let n2 = t.empty_tok()
+    t.set_tok(n1, .AmpersandTkn, n2)
+    let n3 = t.mk(.ExprVariable)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"$foo")
+    t.set_child(n3, .Name, n4)
+    t.set_child(n1, .Expr, n3)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"fn&() => $foo")
+}
+
+test "test_formatter_expr_arrow_function_params" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprArrowFunction)
+    let n2 = t.mk(.Parameter)
+    let n3 = t.mk(.ExprVariable)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"$a")
+    t.set_child(n3, .Name, n4)
+    t.set_child(n2, .Var, n3)
+    let n5 = t.mk(.Parameter)
+    let n6 = t.mk(.ExprVariable)
+    let n7 = t.mk(.Identifier)
+    t.set_str(n7, .Value, b"$b")
+    t.set_child(n6, .Name, n7)
+    t.set_child(n5, .Var, n6)
+    t.set_children(n1, .Params, [n2, n5])
+    let n8 = t.mk(.ExprVariable)
+    let n9 = t.mk(.Identifier)
+    t.set_str(n9, .Value, b"$foo")
+    t.set_child(n8, .Name, n9)
+    t.set_child(n1, .Expr, n8)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"fn($a, $b) => $foo")
+}
+
+test "test_formatter_expr_arrow_function_return_type" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprArrowFunction)
+    let n2 = t.mk(.Name)
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"foo")
+    t.set_children(n2, .Parts, [n3])
+    t.set_child(n1, .ReturnType, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Expr, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"fn(): foo => $bar")
+}
+
+test "test_formatter_expr_bitwise_not" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBitwiseNot)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"~$foo")
+}
+
+test "test_formatter_expr_boolean_not" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBooleanNot)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"!$foo")
+}
+
+test "test_formatter_expr_brackets" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBrackets)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"($foo)")
+}
+
+test "test_formatter_expr_class_const_fetch" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprClassConstFetch)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Class, n2)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"bar")
+    t.set_child(n1, .Const, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo::bar")
+}
+
+test "test_formatter_expr_binary_pipe" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryPipe)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$value")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$callable")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$value |> $callable")
+}
+
+test "test_formatter_expr_class_const_fetch_computed_name" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprClassConstFetch)
+    let n2 = t.mk(.Name)
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"Status")
+    t.set_children(n2, .Parts, [n3])
+    t.set_child(n1, .Class, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$name")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Const, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"Status::{$name}")
+}
+
+test "test_formatter_expr_clone" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprClone)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"clone $foo")
+}
+
+test "test_formatter_expr_closure" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprClosure)
+    let n2 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n2])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"function() {\n        ;\n    }")
+}
+
+test "test_formatter_expr_closure_ref" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprClosure)
+    let n2 = t.empty_tok()
+    t.set_tok(n1, .AmpersandTkn, n2)
+    let n3 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n3])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"function&() {\n        ;\n    }")
+}
+
+test "test_formatter_expr_closure_params" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprClosure)
+    let n2 = t.mk(.Parameter)
+    let n3 = t.mk(.ExprVariable)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"$a")
+    t.set_child(n3, .Name, n4)
+    t.set_child(n2, .Var, n3)
+    let n5 = t.mk(.Parameter)
+    let n6 = t.mk(.ExprVariable)
+    let n7 = t.mk(.Identifier)
+    t.set_str(n7, .Value, b"$b")
+    t.set_child(n6, .Name, n7)
+    t.set_child(n5, .Var, n6)
+    t.set_children(n1, .Params, [n2, n5])
+    let n8 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n8])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"function($a, $b) {\n        ;\n    }")
+}
+
+test "test_formatter_expr_closure_return_type" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprClosure)
+    let n2 = t.mk(.Name)
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"foo")
+    t.set_children(n2, .Parts, [n3])
+    t.set_child(n1, .ReturnType, n2)
+    let n4 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n4])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"function(): foo {\n        ;\n    }")
+}
+
+test "test_formatter_expr_closure_with_use" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprClosure)
+    let n2 = t.mk(.ExprClosureUse)
+    let n3 = t.mk(.ExprVariable)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"$foo")
+    t.set_child(n3, .Name, n4)
+    t.set_child(n2, .Var, n3)
+    t.set_children(n1, .Uses, [n2])
+    let n5 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n5])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"function() use($foo) {\n        ;\n    }")
+}
+
+test "test_formatter_expr_closure_params_and_uses" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprClosure)
+    let n2 = t.mk(.Parameter)
+    let n3 = t.mk(.ExprVariable)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"$a")
+    t.set_child(n3, .Name, n4)
+    t.set_child(n2, .Var, n3)
+    t.set_children(n1, .Params, [n2])
+    let n5 = t.mk(.ExprClosureUse)
+    let n6 = t.mk(.ExprVariable)
+    let n7 = t.mk(.Identifier)
+    t.set_str(n7, .Value, b"$foo")
+    t.set_child(n6, .Name, n7)
+    t.set_child(n5, .Var, n6)
+    let n8 = t.mk(.ExprClosureUse)
+    let n9 = t.mk(.ExprVariable)
+    let n10 = t.mk(.Identifier)
+    t.set_str(n10, .Value, b"$bar")
+    t.set_child(n9, .Name, n10)
+    t.set_child(n8, .Var, n9)
+    t.set_children(n1, .Uses, [n5, n8])
+    let n11 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n11])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"function($a) use($foo, $bar) {\n        ;\n    }")
+}
+
+test "test_formatter_expr_closure_use" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprClosureUse)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$a")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$a")
+}
+
+test "test_formatter_expr_closure_use_reference" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprClosureUse)
+    let n2 = t.empty_tok()
+    t.set_tok(n1, .AmpersandTkn, n2)
+    let n3 = t.mk(.ExprVariable)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"$a")
+    t.set_child(n3, .Name, n4)
+    t.set_child(n1, .Var, n3)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"&$a")
+}
+
+test "test_formatter_expr_const_fetch" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprConstFetch)
+    let n2 = t.mk(.Name)
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"FOO")
+    t.set_children(n2, .Parts, [n3])
+    t.set_child(n1, .Const, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"FOO")
+}
+
+test "test_formatter_expr_empty" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprEmpty)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"empty($foo)")
+}
+
+test "test_formatter_expr_error_suppress" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprErrorSuppress)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"@$foo")
+}
+
+test "test_formatter_expr_eval" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprEval)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"eval($foo)")
+}
+
+test "test_formatter_expr_exit" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprExit)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"exit")
+}
+
+test "test_formatter_expr_exit_expr" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprExit)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"exit($foo)")
+}
+
+test "test_formatter_expr_function_call" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprFunctionCall)
+    let n2 = t.mk(.Name)
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"foo")
+    t.set_children(n2, .Parts, [n3])
+    t.set_child(n1, .Function, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"foo()")
+}
+
+test "test_formatter_expr_function_call_first_class_callable" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprFunctionCall)
+    let n2 = t.mk(.Name)
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"foo")
+    t.set_children(n2, .Parts, [n3])
+    t.set_child(n1, .Function, n2)
+    let n4 = t.mk(.Argument)
+    let n5 = t.empty_tok()
+    t.set_tok(n4, .VariadicTkn, n5)
+    t.set_children(n1, .Args, [n4])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"foo(...)")
+}
+
+test "test_formatter_expr_function_call_arguments" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprFunctionCall)
+    let n2 = t.mk(.Name)
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"foo")
+    t.set_children(n2, .Parts, [n3])
+    t.set_child(n1, .Function, n2)
+    let n4 = t.mk(.Argument)
+    let n5 = t.mk(.ExprVariable)
+    let n6 = t.mk(.Identifier)
+    t.set_str(n6, .Value, b"$bar")
+    t.set_child(n5, .Name, n6)
+    t.set_child(n4, .Expr, n5)
+    t.set_children(n1, .Args, [n4])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"foo($bar)")
+}
+
+test "test_formatter_expr_include" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprInclude)
+    let n2 = t.mk(.ScalarString)
+    t.set_str(n2, .Value, b"'foo.php'")
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"include 'foo.php'")
+}
+
+test "test_formatter_expr_include_once" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprIncludeOnce)
+    let n2 = t.mk(.ScalarString)
+    t.set_str(n2, .Value, b"'foo.php'")
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"include_once 'foo.php'")
+}
+
+test "test_formatter_expr_instance_of" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprInstanceOf)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    let n4 = t.mk(.Name)
+    let n5 = t.mk(.NamePart)
+    t.set_str(n5, .Value, b"bar")
+    t.set_children(n4, .Parts, [n5])
+    t.set_child(n1, .Class, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo instanceof bar")
+}
+
+test "test_formatter_expr_isset" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprIsset)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$a")
+    t.set_child(n2, .Name, n3)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$b")
+    t.set_child(n4, .Name, n5)
+    t.set_children(n1, .Vars, [n2, n4])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"isset($a, $b)")
+}
+
+test "test_formatter_expr_list" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprList)
+    let n2 = t.mk(.ExprArrayItem)
+    let n3 = t.mk(.ExprVariable)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"$a")
+    t.set_child(n3, .Name, n4)
+    t.set_child(n2, .Val, n3)
+    let n5 = t.mk(.ExprArrayItem)
+    let n6 = t.mk(.ExprVariable)
+    let n7 = t.mk(.Identifier)
+    t.set_str(n7, .Value, b"$b")
+    t.set_child(n6, .Name, n7)
+    t.set_child(n5, .Val, n6)
+    t.set_children(n1, .Items, [n2, n5])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"list($a, $b)")
+}
+
+test "test_formatter_expr_list_with_skipped_item" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprList)
+    let n2 = t.mk(.ExprArrayItem)
+    let n3 = t.mk(.ExprArrayItem)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$b")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n3, .Val, n4)
+    t.set_children(n1, .Items, [n2, n3])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"list(, $b)")
+}
+
+test "test_formatter_expr_method_call" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprMethodCall)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"bar")
+    t.set_child(n1, .Method, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo->bar()")
+}
+
+test "test_formatter_expr_method_call_expr" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprMethodCall)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n4 = t.mk(.ScalarString)
+    t.set_str(n4, .Value, b"'bar'")
+    t.set_child(n1, .Method, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo->{'bar'}()")
+}
+
+test "test_formatter_expr_method_call_arguments" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprMethodCall)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"bar")
+    t.set_child(n1, .Method, n4)
+    let n5 = t.mk(.Argument)
+    let n6 = t.mk(.ExprVariable)
+    let n7 = t.mk(.Identifier)
+    t.set_str(n7, .Value, b"$a")
+    t.set_child(n6, .Name, n7)
+    t.set_child(n5, .Expr, n6)
+    let n8 = t.mk(.Argument)
+    let n9 = t.mk(.ExprVariable)
+    let n10 = t.mk(.Identifier)
+    t.set_str(n10, .Value, b"$b")
+    t.set_child(n9, .Name, n10)
+    t.set_child(n8, .Expr, n9)
+    t.set_children(n1, .Args, [n5, n8])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo->bar($a, $b)")
+}
+
+test "test_formatter_expr_new" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprNew)
+    let n2 = t.mk(.Name)
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"foo")
+    t.set_children(n2, .Parts, [n3])
+    t.set_child(n1, .Class, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"new foo")
+}
+
+test "test_formatter_expr_new_arguments" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprNew)
+    let n2 = t.mk(.Name)
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"foo")
+    t.set_children(n2, .Parts, [n3])
+    t.set_child(n1, .Class, n2)
+    let n4 = t.mk(.Argument)
+    let n5 = t.mk(.ExprVariable)
+    let n6 = t.mk(.Identifier)
+    t.set_str(n6, .Value, b"$a")
+    t.set_child(n5, .Name, n6)
+    t.set_child(n4, .Expr, n5)
+    let n7 = t.mk(.Argument)
+    let n8 = t.mk(.ExprVariable)
+    let n9 = t.mk(.Identifier)
+    t.set_str(n9, .Value, b"$b")
+    t.set_child(n8, .Name, n9)
+    t.set_child(n7, .Expr, n8)
+    t.set_children(n1, .Args, [n4, n7])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"new foo($a, $b)")
+}
+
+test "test_formatter_expr_pre_dec" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprPreDec)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"--$foo")
+}
+
+test "test_formatter_expr_pre_inc" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprPreInc)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"++$foo")
+}
+
+test "test_formatter_expr_post_dec" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprPostDec)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo--")
+}
+
+test "test_formatter_expr_post_inc" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprPostInc)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo++")
+}
+
+test "test_formatter_expr_print" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprPrint)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"print $foo")
+}
+
+test "test_formatter_expr_property_fetch" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprPropertyFetch)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"bar")
+    t.set_child(n1, .Prop, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo->bar")
+}
+
+test "test_formatter_expr_property_fetch_expr" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprPropertyFetch)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n4 = t.mk(.ScalarString)
+    t.set_str(n4, .Value, b"'bar'")
+    t.set_child(n1, .Prop, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo->{'bar'}")
+}
+
+test "test_formatter_expr_require" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprRequire)
+    let n2 = t.mk(.ScalarString)
+    t.set_str(n2, .Value, b"'foo.php'")
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"require 'foo.php'")
+}
+
+test "test_formatter_expr_require_once" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprRequireOnce)
+    let n2 = t.mk(.ScalarString)
+    t.set_str(n2, .Value, b"'foo.php'")
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"require_once 'foo.php'")
+}
+
+test "test_formatter_expr_shell_exec" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprShellExec)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"``")
+}
+
+test "test_formatter_expr_shell_exec_part" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprShellExec)
+    let n2 = t.mk(.ScalarEncapsedStringPart)
+    t.set_str(n2, .Value, b"foo")
+    t.set_children(n1, .Parts, [n2])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"`foo`")
+}
+
+test "test_formatter_expr_shell_exec_parts" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprShellExec)
+    let n2 = t.mk(.ScalarEncapsedStringPart)
+    t.set_str(n2, .Value, b"foo ")
+    let n3 = t.mk(.ExprVariable)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"$bar")
+    t.set_child(n3, .Name, n4)
+    let n5 = t.mk(.ScalarEncapsedStringPart)
+    t.set_str(n5, .Value, b" baz")
+    t.set_children(n1, .Parts, [n2, n3, n5])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"`foo $bar baz`")
+}
+
+test "test_formatter_expr_static_call" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprStaticCall)
+    let n2 = t.mk(.Name)
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"foo")
+    t.set_children(n2, .Parts, [n3])
+    t.set_child(n1, .Class, n2)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"bar")
+    t.set_child(n1, .Call, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"foo::bar()")
+}
+
+test "test_formatter_expr_static_call_expr" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprStaticCall)
+    let n2 = t.mk(.Name)
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"foo")
+    t.set_children(n2, .Parts, [n3])
+    t.set_child(n1, .Class, n2)
+    let n4 = t.mk(.ScalarString)
+    t.set_str(n4, .Value, b"'bar'")
+    t.set_child(n1, .Call, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"foo::{'bar'}()")
+}
+
+test "test_formatter_expr_static_call_arguments" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprStaticCall)
+    let n2 = t.mk(.Name)
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"foo")
+    t.set_children(n2, .Parts, [n3])
+    t.set_child(n1, .Class, n2)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"bar")
+    t.set_child(n1, .Call, n4)
+    let n5 = t.mk(.Argument)
+    let n6 = t.mk(.ExprVariable)
+    let n7 = t.mk(.Identifier)
+    t.set_str(n7, .Value, b"$a")
+    t.set_child(n6, .Name, n7)
+    t.set_child(n5, .Expr, n6)
+    let n8 = t.mk(.Argument)
+    let n9 = t.mk(.ExprVariable)
+    let n10 = t.mk(.Identifier)
+    t.set_str(n10, .Value, b"$b")
+    t.set_child(n9, .Name, n10)
+    t.set_child(n8, .Expr, n9)
+    t.set_children(n1, .Args, [n5, n8])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"foo::bar($a, $b)")
+}
+
+test "test_formatter_expr_static_property_fetch" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprStaticPropertyFetch)
+    let n2 = t.mk(.Name)
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"foo")
+    t.set_children(n2, .Parts, [n3])
+    t.set_child(n1, .Class, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Prop, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"foo::$bar")
+}
+
+test "test_formatter_expr_ternary" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprTernary)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Cond, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .IfTrue, n4)
+    let n6 = t.mk(.ExprVariable)
+    let n7 = t.mk(.Identifier)
+    t.set_str(n7, .Value, b"$baz")
+    t.set_child(n6, .Name, n7)
+    t.set_child(n1, .IfFalse, n6)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo ? $bar : $baz")
+}
+
+test "test_formatter_expr_ternary_short" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprTernary)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Cond, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .IfFalse, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo ?: $bar")
+}
+
+test "test_formatter_expr_unary_minus" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprUnaryMinus)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"-$foo")
+}
+
+test "test_formatter_expr_unary_plus" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprUnaryPlus)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"+$foo")
+}
+
+test "test_formatter_expr_variable" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprVariable)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"$foo")
+    t.set_child(n1, .Name, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo")
+}
+
+test "test_formatter_expr_variable_variable" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprVariable)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Name, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$$foo")
+}
+
+test "test_formatter_expr_array_dim_fetch_variable_variable" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprArrayDimFetch)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.ExprVariable)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"$foo")
+    t.set_child(n3, .Name, n4)
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n5 = t.mk(.ScalarString)
+    t.set_str(n5, .Value, b"'bar'")
+    t.set_child(n1, .Dim, n5)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"${$foo}['bar']")
+}
+
+test "test_formatter_expr_array_dim_fetch_variable_property" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprArrayDimFetch)
+    let n2 = t.mk(.ExprPropertyFetch)
+    let n3 = t.mk(.ExprVariable)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"$foo")
+    t.set_child(n3, .Name, n4)
+    t.set_child(n2, .Var, n3)
+    let n5 = t.mk(.ExprVariable)
+    let n6 = t.mk(.Identifier)
+    t.set_str(n6, .Value, b"$bar")
+    t.set_child(n5, .Name, n6)
+    t.set_child(n2, .Prop, n5)
+    t.set_child(n1, .Var, n2)
+    let n7 = t.mk(.ScalarString)
+    t.set_str(n7, .Value, b"'baz'")
+    t.set_child(n1, .Dim, n7)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo->{$bar}['baz']")
+}
+
+test "test_formatter_expr_variable_expression" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprVariable)
+    let n2 = t.mk(.ScalarString)
+    t.set_str(n2, .Value, b"'foo'")
+    t.set_child(n1, .Name, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"${'foo'}")
+}
+
+test "test_formatter_expr_yield" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprYield)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Val, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"yield $foo")
+}
+
+test "test_formatter_expr_yield_key" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprYield)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Key, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Val, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"yield $foo => $bar")
+}
+
+test "test_formatter_expr_yield_from" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprYieldFrom)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"yield from $foo")
+}
+
+test "test_formatter_expr_assign" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprAssign)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Expr, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo = $bar")
+}
+
+test "test_formatter_expr_assign_reference" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprAssignReference)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Expr, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo =& $bar")
+}
+
+test "test_formatter_expr_assign_bitwise_and" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprAssignBitwiseAnd)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Expr, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo &= $bar")
+}
+
+test "test_formatter_expr_assign_bitwise_or" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprAssignBitwiseOr)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Expr, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo |= $bar")
+}
+
+test "test_formatter_expr_assign_bitwise_xor" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprAssignBitwiseXor)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Expr, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo ^= $bar")
+}
+
+test "test_formatter_expr_assign_coalesce" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprAssignCoalesce)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Expr, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo ??= $bar")
+}
+
+test "test_formatter_expr_assign_concat" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprAssignConcat)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Expr, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo .= $bar")
+}
+
+test "test_formatter_expr_assign_div" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprAssignDiv)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Expr, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo /= $bar")
+}
+
+test "test_formatter_expr_assign_minus" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprAssignMinus)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Expr, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo -= $bar")
+}
+
+test "test_formatter_expr_assign_mod" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprAssignMod)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Expr, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo %= $bar")
+}
+
+test "test_formatter_expr_assign_mul" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprAssignMul)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Expr, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo *= $bar")
+}
+
+test "test_formatter_expr_assign_plus" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprAssignPlus)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Expr, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo += $bar")
+}
+
+test "test_formatter_expr_assign_pow" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprAssignPow)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Expr, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo **= $bar")
+}
+
+test "test_formatter_expr_assign_shift_left" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprAssignShiftLeft)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Expr, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo <<= $bar")
+}
+
+test "test_formatter_expr_assign_shift_right" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprAssignShiftRight)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Expr, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo >>= $bar")
+}
+
+test "test_formatter_expr_binary_bitwise_and" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryBitwiseAnd)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo & $bar")
+}
+
+test "test_formatter_expr_binary_bitwise_or" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryBitwiseOr)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo | $bar")
+}
+
+test "test_formatter_expr_binary_bitwise_xor" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryBitwiseXor)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo ^ $bar")
+}
+
+test "test_formatter_expr_binary_boolean_and" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryBooleanAnd)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo && $bar")
+}
+
+test "test_formatter_expr_binary_boolean_or" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryBooleanOr)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo || $bar")
+}
+
+test "test_formatter_expr_binary_coalesce" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryCoalesce)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo ?? $bar")
+}
+
+test "test_formatter_expr_binary_concat" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryConcat)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo . $bar")
+}
+
+test "test_formatter_expr_binary_div" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryDiv)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo / $bar")
+}
+
+test "test_formatter_expr_binary_equal" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryEqual)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo == $bar")
+}
+
+test "test_formatter_expr_binary_greater" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryGreater)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo > $bar")
+}
+
+test "test_formatter_expr_binary_greater_or_equal" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryGreaterOrEqual)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo >= $bar")
+}
+
+test "test_formatter_expr_binary_identical" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryIdentical)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo === $bar")
+}
+
+test "test_formatter_expr_binary_logical_and" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryLogicalAnd)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo and $bar")
+}
+
+test "test_formatter_expr_binary_logical_or" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryLogicalOr)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo or $bar")
+}
+
+test "test_formatter_expr_binary_logical_xor" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryLogicalXor)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo xor $bar")
+}
+
+test "test_formatter_expr_binary_minus" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryMinus)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo - $bar")
+}
+
+test "test_formatter_expr_binary_mod" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryMod)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo % $bar")
+}
+
+test "test_formatter_expr_binary_mul" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryMul)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo * $bar")
+}
+
+test "test_formatter_expr_binary_not_equal" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryNotEqual)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo != $bar")
+}
+
+test "test_formatter_expr_binary_not_identical" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryNotIdentical)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo !== $bar")
+}
+
+test "test_formatter_expr_binary_plus" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryPlus)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo + $bar")
+}
+
+test "test_formatter_expr_binary_pow" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryPow)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo ** $bar")
+}
+
+test "test_formatter_expr_binary_shift_left" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryShiftLeft)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo << $bar")
+}
+
+test "test_formatter_expr_binary_shift_right" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinaryShiftRight)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo >> $bar")
+}
+
+test "test_formatter_expr_binary_smaller" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinarySmaller)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo < $bar")
+}
+
+test "test_formatter_expr_binary_smaller_or_equal" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinarySmallerOrEqual)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo <= $bar")
+}
+
+test "test_formatter_expr_binary_spaceship" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprBinarySpaceship)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Left, n2)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$bar")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n1, .Right, n4)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"$foo <=> $bar")
+}
+
+test "test_formatter_expr_cast_array" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprCastArray)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"(array)$foo")
+}
+
+test "test_formatter_expr_cast_bool" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprCastBool)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"(bool)$foo")
+}
+
+test "test_formatter_expr_cast_double" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprCastDouble)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"(float)$foo")
+}
+
+test "test_formatter_expr_cast_int" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprCastInt)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"(int)$foo")
+}
+
+test "test_formatter_expr_cast_object" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprCastObject)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"(object)$foo")
+}
+
+test "test_formatter_expr_cast_string" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprCastString)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"(string)$foo")
+}
+
+test "test_formatter_expr_cast_unset" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprCastUnset)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Expr, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"(unset)$foo")
+}
+
+test "test_formatter_scalar_dnumber" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ScalarDnumber)
+    t.set_str(n1, .Value, b"1234")
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"1234")
+}
+
+test "test_formatter_scalar_encapsed" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ScalarEncapsed)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"\"\"")
+}
+
+test "test_formatter_scalar_encapsed_part" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ScalarEncapsed)
+    let n2 = t.mk(.ScalarEncapsedStringPart)
+    t.set_str(n2, .Value, b"foo")
+    t.set_children(n1, .Parts, [n2])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"\"foo\"")
+}
+
+test "test_formatter_scalar_encapsed_parts" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ScalarEncapsed)
+    let n2 = t.mk(.ScalarEncapsedStringPart)
+    t.set_str(n2, .Value, b"foo ")
+    let n3 = t.mk(.ExprVariable)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"$bar")
+    t.set_child(n3, .Name, n4)
+    let n5 = t.mk(.ScalarEncapsedStringPart)
+    t.set_str(n5, .Value, b" baz")
+    t.set_children(n1, .Parts, [n2, n3, n5])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"\"foo $bar baz\"")
+}
+
+test "test_formatter_scalar_encapsed_string_part" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ScalarEncapsedStringPart)
+    t.set_str(n1, .Value, b"foo")
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"foo")
+}
+
+test "test_formatter_scalar_encapsed_string_var" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ScalarEncapsedStringVar)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"foo")
+    t.set_child(n1, .Name, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"${foo}")
+}
+
+test "test_formatter_scalar_encapsed_string_var_dim" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ScalarEncapsedStringVar)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"foo")
+    t.set_child(n1, .Name, n2)
+    let n3 = t.mk(.ScalarString)
+    t.set_str(n3, .Value, b"'bar'")
+    t.set_child(n1, .Dim, n3)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"${foo['bar']}")
+}
+
+test "test_formatter_scalar_encapsed_string_brackets" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ScalarEncapsedStringBrackets)
+    let n2 = t.mk(.ExprVariable)
+    let n3 = t.mk(.Identifier)
+    t.set_str(n3, .Value, b"$foo")
+    t.set_child(n2, .Name, n3)
+    t.set_child(n1, .Var, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"{$foo}")
+}
+
+test "test_formatter_scalar_heredoc" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ScalarHeredoc)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"<<<EOT\nEOT")
+}
+
+test "test_formatter_scalar_heredoc_part" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ScalarHeredoc)
+    let n2 = t.mk(.ScalarEncapsedStringPart)
+    t.set_str(n2, .Value, b"foo\n")
+    t.set_children(n1, .Parts, [n2])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"<<<EOT\nfoo\nEOT")
+}
+
+test "test_formatter_scalar_heredoc_parts" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ScalarHeredoc)
+    let n2 = t.mk(.ScalarEncapsedStringPart)
+    t.set_str(n2, .Value, b"foo ")
+    let n3 = t.mk(.ExprVariable)
+    let n4 = t.mk(.Identifier)
+    t.set_str(n4, .Value, b"$bar")
+    t.set_child(n3, .Name, n4)
+    let n5 = t.mk(.ScalarEncapsedStringPart)
+    t.set_str(n5, .Value, b" baz\n")
+    t.set_children(n1, .Parts, [n2, n3, n5])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"<<<EOT\nfoo $bar baz\nEOT")
+}
+
+test "test_formatter_scalar_lnumber" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ScalarLnumber)
+    t.set_str(n1, .Value, b"1234")
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"1234")
+}
+
+test "test_formatter_scalar_magic_constant" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ScalarMagicConstant)
+    t.set_str(n1, .Value, b"__DIR__")
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"__DIR__")
+}
+
+test "test_formatter_scalar_string" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ScalarString)
+    t.set_str(n1, .Value, b"'foo'")
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"'foo'")
+}
+
+test "test_formatter_name_name" {
+    let t = Tree.new([])
+    let n1 = t.mk(.Name)
+    let n2 = t.mk(.NamePart)
+    t.set_str(n2, .Value, b"foo")
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"bar")
+    t.set_children(n1, .Parts, [n2, n3])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"foo\\bar")
+}
+
+test "test_formatter_name_fully_qualified" {
+    let t = Tree.new([])
+    let n1 = t.mk(.NameFullyQualified)
+    let n2 = t.mk(.NamePart)
+    t.set_str(n2, .Value, b"foo")
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"bar")
+    t.set_children(n1, .Parts, [n2, n3])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"\\foo\\bar")
+}
+
+test "test_formatter_name_relative" {
+    let t = Tree.new([])
+    let n1 = t.mk(.NameRelative)
+    let n2 = t.mk(.NamePart)
+    t.set_str(n2, .Value, b"foo")
+    let n3 = t.mk(.NamePart)
+    t.set_str(n3, .Value, b"bar")
+    t.set_children(n1, .Parts, [n2, n3])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"namespace\\foo\\bar")
+}
+
+test "test_formatter_name_name_part" {
+    let t = Tree.new([])
+    let n1 = t.mk(.NamePart)
+    t.set_str(n1, .Value, b"foo")
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"foo")
+}
+
+test "test_formatter_expr_new_anonymous_class" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprNew)
+    let n2 = t.mk(.StmtClass)
+    let n3 = t.mk(.Argument)
+    let n4 = t.mk(.ExprVariable)
+    let n5 = t.mk(.Identifier)
+    t.set_str(n5, .Value, b"$a")
+    t.set_child(n4, .Name, n5)
+    t.set_child(n3, .Expr, n4)
+    t.set_children(n2, .Args, [n3])
+    let n6 = t.mk(.Name)
+    let n7 = t.mk(.NamePart)
+    t.set_str(n7, .Value, b"bar")
+    t.set_children(n6, .Parts, [n7])
+    t.set_child(n2, .Extends, n6)
+    let n8 = t.mk(.StmtNop)
+    t.set_children(n2, .Stmts, [n8])
+    t.set_child(n1, .Class, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"new class($a) extends bar {\n        ;\n    }")
+}
+
+test "test_formatter_expr_new_empty_anonymous_class" {
+    let t = Tree.new([])
+    let n1 = t.mk(.ExprNew)
+    let n2 = t.mk(.StmtClass)
+    t.set_child(n1, .Class, n2)
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"new class {}")
+}
+
+test "test_formatter_stmt_class_fully_qualified_parents" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtClass)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"foo")
+    t.set_child(n1, .Name, n2)
+    let n3 = t.mk(.NameFullyQualified)
+    let n4 = t.mk(.NamePart)
+    t.set_str(n4, .Value, b"bar")
+    t.set_children(n3, .Parts, [n4])
+    t.set_child(n1, .Extends, n3)
+    let n5 = t.mk(.NameFullyQualified)
+    let n6 = t.mk(.NamePart)
+    t.set_str(n6, .Value, b"baz")
+    t.set_children(n5, .Parts, [n6])
+    t.set_children(n1, .Implements, [n5])
+    let n7 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n7])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"class foo extends \\bar implements \\baz {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_interface_fully_qualified_extends" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtInterface)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"foo")
+    t.set_child(n1, .Name, n2)
+    let n3 = t.mk(.NameFullyQualified)
+    let n4 = t.mk(.NamePart)
+    t.set_str(n4, .Value, b"bar")
+    t.set_children(n3, .Parts, [n4])
+    t.set_children(n1, .Extends, [n3])
+    let n5 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n5])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"interface foo extends \\bar {\n        ;\n    }")
+}
+
+test "test_formatter_stmt_enum_fully_qualified_implements" {
+    let t = Tree.new([])
+    let n1 = t.mk(.StmtEnum)
+    let n2 = t.mk(.Identifier)
+    t.set_str(n2, .Value, b"foo")
+    t.set_child(n1, .Name, n2)
+    let n3 = t.mk(.NameFullyQualified)
+    let n4 = t.mk(.NamePart)
+    t.set_str(n4, .Value, b"bar")
+    t.set_children(n3, .Parts, [n4])
+    t.set_children(n1, .Implements, [n3])
+    let n5 = t.mk(.StmtNop)
+    t.set_children(n1, .Stmts, [n5])
+    format(mut t, n1, .Php, 1)
+    fcheck(print(t, n1, .Php), b"enum foo implements \\bar {\n        ;\n    }")
+}
+
+priv fn bytes_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+priv fn expect(got: [u8], want: [u8]) {
+    if !bytes_eq(got, want) {
+        dbg(std.text.from_utf8_slice(got) ?? "<invalid utf8>")
+        dbg(std.text.from_utf8_slice(want) ?? "<invalid utf8>")
+    }
+    assert bytes_eq(got, want)
+}
+
+/// Output without the open tag the formatter writes.
+priv fn without_open_tag(out: [u8]) -> Vec<u8> {
+    let i: u64 = 0
+    if out.len() >= 5 && bytes_eq(out[0..5], b"<?php") { i = 5 }
+    while i < out.len() && (out[i] == ' ' || out[i] == '\n') { i += 1 }
+    out[i..].to_vec()
+}
+
+priv fn replace_all(b: [u8], from: [u8], to: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < b.len() {
+        if i + from.len() <= b.len() && bytes_eq(b[i..i + from.len()], from) {
+            for c in to { out.push(c) }
+            i += from.len()
+        } else {
+            out.push(b[i])
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn count_of(hay: [u8], needle: [u8]) -> u64 {
+    let c: u64 = 0
+    if hay.len() < needle.len() { return 0 }
+    for i in 0..hay.len() - needle.len() + 1 {
+        if bytes_eq(hay[i..i + needle.len()], needle) { c += 1 }
+    }
+    c
+}
+
+/// Parses `src`, lays it out from scratch and prints it.
+priv fn format_file(src: [u8]) -> Vec<u8> {
+    let r = parse(src.to_vec(), Version.new(8, 4))
+    let t = r.tree
+    let root = r.root ?? 0
+    format(mut t, root, .Html, 0)
+    std.bytes.Bytes.into_vec(print(t, root, .Html))
+}
+
+/// `format_file` without the open tag the formatter writes.
+priv fn format_heredoc(src: [u8]) -> Vec<u8> { without_open_tag(format_file(src)) }
+
+// An if whose body ends with an if without an else gets its body braced
+// when it has an else or an elseif itself: printed without braces, the
+// else would belong to the inner if.
+test "test_formatter_braces_dangling_else" {
+    let t = Tree.new([])
+    let inner = t.mk(.StmtIf)
+    let va = fmt_variable(mut t, b"a")
+    t.set_child(inner, .Cond, va)
+    let e1 = echo_stmt(mut t, b"1")
+    t.set_child(inner, .Stmt, e1)
+    let inner_while = t.mk(.StmtIf)
+    let vc = fmt_variable(mut t, b"c")
+    t.set_child(inner_while, .Cond, vc)
+    let e2 = echo_stmt(mut t, b"2")
+    t.set_child(inner_while, .Stmt, e2)
+    let while_loop = t.mk(.StmtWhile)
+    let vb = fmt_variable(mut t, b"b")
+    t.set_child(while_loop, .Cond, vb)
+    t.set_child(while_loop, .Stmt, inner_while)
+    let if1 = t.mk(.StmtIf)
+    let vp = fmt_variable(mut t, b"p")
+    t.set_child(if1, .Cond, vp)
+    t.set_child(if1, .Stmt, inner)
+    let else1 = t.mk(.StmtElse)
+    let e3 = echo_stmt(mut t, b"3")
+    t.set_child(else1, .Stmt, e3)
+    t.set_child(if1, .Else, else1)
+    let if2 = t.mk(.StmtIf)
+    let vq = fmt_variable(mut t, b"q")
+    t.set_child(if2, .Cond, vq)
+    let e4 = echo_stmt(mut t, b"4")
+    t.set_child(if2, .Stmt, e4)
+    let elif = t.mk(.StmtElseIf)
+    let vr = fmt_variable(mut t, b"r")
+    t.set_child(elif, .Cond, vr)
+    t.set_child(elif, .Stmt, while_loop)
+    t.set_children(if2, .ElseIf, [elif])
+    let else2 = t.mk(.StmtElse)
+    let e5 = echo_stmt(mut t, b"5")
+    t.set_child(else2, .Stmt, e5)
+    t.set_child(if2, .Else, else2)
+    let root = t.mk(.Root)
+    t.set_children(root, .Stmts, [if1, if2])
+    format(mut t, root, .Html, 0)
+    let out = std.bytes.Bytes.into_vec(print(t, root, .Html))
+    // without the open tag, and with elseif spaced either way
+    let actual = replace_all(without_open_tag(out), b"elseif (", b"elseif(")
+    expect(actual, b"if ($p) {\n    if ($a) echo 1;\n} else echo 3;\nif ($q) echo 4; elseif($r) {\n    while($b) if ($c) echo 2;\n} else echo 5;")
+}
+
+// A nowdoc stays one: as a heredoc, PHP would interpolate its body.
+test "test_formatter_keeps_nowdoc" {
+    expect(format_heredoc(b"<?php $a = <<<'TXT'\nval $x \\t end\nTXT;\n"), b"$a = <<<'TXT'\nval $x \\t end\nTXT;\n")
+}
+
+// A heredoc keeps its label, and takes another where its body holds a line
+// that would end it: here EOT.
+test "test_formatter_keeps_heredoc_label" {
+    expect(format_heredoc(b"<?php $a = <<<TXT\nEOT; x\nTXT;\n$b = <<<TXT\nTXT1\nTXT;\n"), b"$a = <<<TXT\nEOT; x\nTXT;\n$b = <<<TXT\nTXT1\nTXT;\n")
+}
+
+// Before PHP 7.3 nothing but a semicolon may follow a heredoc's closing
+// label on its line.
+test "test_formatter_heredoc_argument_ends_line" {
+    expect(format_heredoc(b"<?php echo strtoupper(<<<EOT\nabc\nEOT\n), 1;"), b"echo strtoupper(<<<EOT\nabc\nEOT\n), 1;")
+}
+
+// A file of comments alone is formatted as its output is: one open tag, the
+// comments after it.
+test "test_formatter_open_tag_without_statements" {
+    let srcs: Vec<Vec<u8>> = [b"<?php\n#comment\n", b"<?php /* c */", b"<?php\n// a\n// b\n", b"<?php\n"]
+    for src in srcs {
+        let once = format_file(src)
+        let twice = format_file(once)
+        expect(twice, once)
+        assert count_of(once, b"<?php") == 1
+        expect(without_open_tag(once), without_open_tag(src))
+    }
+}
+
+// A file whose statements a visitor removed, with the open tag they held, is
+// formatted as a file of its comments alone.
+test "test_formatter_open_tag_of_removed_statements" {
+    let r = parse(b"<?php\necho 1;\n#comment\n", Version.new(8, 4))
+    let t = r.tree
+    let root = r.root ?? 0
+    t.unset(root, .Stmts)
+    format(mut t, root, .Html, 0)
+    let got = std.bytes.Bytes.into_vec(print(t, root, .Html))
+    expect(got, format_file(b"<?php\n#comment\n"))
+    expect(got, format_file(got))
+}

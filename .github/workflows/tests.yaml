@@ -26,6 +26,7 @@ jobs:
             - run: tests/fixtures.sh php8
             - run: tests/fixtures.sh php5
             - run: tests/fixtures.sh php7
+            - run: tests/printer.sh
 
     # parse the Laravel corpus with the Blood and the Go parser and require identical dumps
     go_parity:

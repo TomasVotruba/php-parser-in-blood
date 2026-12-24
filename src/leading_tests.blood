@@ -1,0 +1,44 @@
+// Port of the leading-token tests of php-parser-in-rust tests/walk_mut.rs; nodes are found by scanning the tree.
+namespace php_parser
+
+priv fn arguments(t: Tree) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for i in 0..t.nodes.len() {
+        if t.nodes[i].kind == .Argument { out.push(i.to_u32()) }
+    }
+    out
+}
+
+priv fn text_of(t: Tree, tok: Token) -> str {
+    if !tok.has_value { return "" }
+    std.text.from_utf8_slice(t.src.view_of()[tok.value_start.to_u64()..tok.value_end.to_u64()]) ?? ""
+}
+
+test "leading_token_carries_the_whitespace_before_a_node" {
+    let r = parse(b"<?php\nfoo(  $first, $second);\n", Version.new(8, 4))
+    let t = r.tree
+    let args = arguments(t)
+    assert args.len() == 2
+    let want: Vec<str> = ["$$first", "  ", "$$second", " "]
+    for k in 0..2 {
+        let i = t.leading_token(args[k]) ?? 0
+        let tok = t.tokens[i.to_u64()]
+        assert text_of(t, tok) == want[2 * k]
+        assert tok.has_ff && tok.ff_end > tok.ff_start
+        assert text_of(t, t.ff[tok.ff_start.to_u64()]) == want[2 * k + 1]
+    }
+}
+
+test "leading_token_mut_swaps_the_first_token" {
+    let r = parse(b"<?php\nfoo(  $first);\n", Version.new(8, 4))
+    let t = r.tree
+    for a in arguments(t) {
+        let s = t.leading_slot(a)
+        assert s != NO_SLOT
+        let tok = t.tokens[t.slots[s.to_u64()].a.to_u64()]
+        tok.has_ff = false
+        t.slots[s.to_u64()].a = t.add_token(tok)
+    }
+    let out = std.bytes.Bytes.into_vec(print(t, r.root ?? 0, .Html))
+    assert (std.text.from_utf8_slice(out) ?? "") == "<?php\nfoo($$first);\n"
+}

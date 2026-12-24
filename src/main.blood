@@ -1,7 +1,7 @@
 namespace php_parser
 
 priv fn usage() -> u8 needs { std.sys.Stdio } {
-    std.sys.Stdio.eprintln("usage: php_parser <file>\n       php_parser dump <version> <out-dir> <file>...\n       php_parser bench <dir> [runs]")
+    std.sys.Stdio.eprintln("usage: php_parser <file>\n       php_parser dump <version> <out-dir> <file>...\n       php_parser bench <dir> [runs]\n       php_parser print|format <version> <file>...")
     2
 }
 
@@ -94,6 +94,23 @@ priv fn dump_tokens(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     0
 }
 
+/// `print|format <version> <file>...`: print each tree back as PHP, laid out from scratch with `format`.
+priv fn print_files(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let .Some(version) = Version.parse(args[1]) else { return usage() }
+    for i in 2..args.len() {
+        let src = try { std.sys.Fs.read(args[i])? } catch { std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("cannot read ${args[i]}")
+            return 2
+        } }
+        let r = parse(move src, version)
+        let .Some(root) = r.root else { continue }
+        let t = r.tree
+        if args[0] == "format" { format(mut t, root, .Html, 0) }
+        try { std.sys.Stdio.write_out(print(t, root, .Html))? } catch { std.sys.IoError { .. } => return 1 }
+    }
+    0
+}
+
 /// `php_parser <file>`: dump the tree of a file as PHP 8.4, like the Go dumper.
 pub fn main() -> u8 needs { std.sys.Host } {
     let args = std.os.args()
@@ -102,6 +119,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
         provide { std.tasks.PoolTasks } { return bench(args) }
     }
     if args.len() >= 3 && args[0] == "tokens" { return dump_tokens(args) }
+    if args.len() >= 3 && (args[0] == "print" || args[0] == "format") { return print_files(args) }
     if args.len() != 1 { return usage() }
     let src = try { std.sys.Fs.read(args[0])? } catch { std.sys.IoError { .. } => {
         std.sys.Stdio.eprintln("cannot read ${args[0]}")

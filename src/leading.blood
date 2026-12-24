@@ -1,0 +1,27 @@
+/// First token of a subtree; the per-kind field order is generated in src/gen/leading.blood.
+namespace php_parser
+
+/// First token of subtree `n`, the one carrying its leading whitespace and comments.
+pub fn Tree.leading_token(t: Tree, n: u32) -> Option<u32> {
+    let s = t.leading_slot(n)
+    if s == NO_SLOT { .None } else { .Some(t.slots[s.to_u64()].a) }
+}
+
+/// Slot of token field `f` of node `n`, `NO_SLOT` when unset.
+pub fn Tree.tok_slot(t: Tree, n: u32, f: Field) -> u32 {
+    let s = t.find(n, f)
+    if s != NO_SLOT && t.slots[s.to_u64()].kind == .Tok { s } else { NO_SLOT }
+}
+
+pub fn Tree.leading_in_child(t: Tree, n: u32, f: Field) -> u32 {
+    if t.child(n, f) is .Some(c) { t.leading_slot(c) } else { NO_SLOT }
+}
+
+pub fn Tree.leading_in_list(t: Tree, n: u32, f: Field) -> u32 {
+    let .Some(xs) = t.children(n, f) else { return NO_SLOT }
+    for c in xs {
+        let s = t.leading_slot(c)
+        if s != NO_SLOT { return s }
+    }
+    NO_SLOT
+}

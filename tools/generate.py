@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate Blood tables from php-parser-in-rust: token ids, node kinds and fields, the dumper, child fields, Go printable runes."""
+"""Generate Blood tables from php-parser-in-rust: token ids, node kinds and fields, the dumper, child fields, Go printable runes, leading tokens."""
 import re
 import sys
 from pathlib import Path
@@ -77,4 +77,28 @@ for a, b in printable:
     lines.append(f"    {a}, {b},\n")
 lines.append("]\n")
 (out / "printable.blood").write_text("".join(lines))
+# slot of the first token of a subtree, in field order like the Rust leading.rs
+leading = (rust / "visitor/leading.rs").read_text()
+leading = leading[:leading.index("pub fn leading_token_mut")]
+camel = lambda f: "".join(w.capitalize() for w in f.split("_"))
+dumped = {}
+for block in re.finditer(r"Node::(\w+)\(n\) => \{(.*?)\n            \}", dumper, re.S):
+    for go, f in re.findall(r'self\.dump_\w+\("(\w+)",\s*&?n\.(?:r#)?(\w+)', block.group(2)):
+        dumped[(block.group(1), f)] = go
+lines = [HEADER, "/// Slot holding the first token of subtree `n`, the one carrying its leading\n/// whitespace and comments; `NO_SLOT` when the subtree holds no token.\n"]
+lines.append("pub fn Tree.leading_slot(t: Tree, n: u32) -> u32 {\n    match t.kind(n) {\n")
+for kind, body in re.findall(r"Node::(\w+)\(n\) => \{(.*?)\n            None\n        \}", leading, re.S):
+    lines.append(f"        .{kind} => {{\n")
+    for list_, f in re.findall(r"(for child in )?n\.(?:r#)?(\w+)", body):
+        field = dumped.get((kind, f), camel(f))
+        assert field in field_names, (kind, f)
+        if list_:
+            lines.append(f"            let s = t.leading_in_list(n, .{field})\n            if s != NO_SLOT {{ return s }}\n")
+        elif f.endswith("_tkn"):
+            lines.append(f"            let s = t.tok_slot(n, .{field})\n            if s != NO_SLOT {{ return s }}\n")
+        else:
+            lines.append(f"            let s = t.leading_in_child(n, .{field})\n            if s != NO_SLOT {{ return s }}\n")
+    lines.append("            NO_SLOT\n        },\n")
+lines.append("    }\n}\n")
+(out / "leading.blood").write_text("".join(lines))
 print(f"{len(consts)} tokens, {len(kinds)} kinds, {len(field_names)} fields, {len(printable)} printable ranges")

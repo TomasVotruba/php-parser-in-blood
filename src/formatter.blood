@@ -1,0 +1,1389 @@
+/// Lays a tree out from scratch: replaces tokens and their free-floating
+/// whitespace so the printer writes uniformly formatted code. Port of the Go formatter.
+namespace php_parser
+
+/// Whether the formatter is in inline HTML or inside PHP code.
+@derive(Copy, Eq)
+pub enum FormatterState {
+    Html
+    Php
+}
+
+pub struct Formatter {
+    pub state: FormatterState = .Html
+    pub indent: u64 = 0
+    /// Free-floating tokens the next token takes.
+    pub ff: Vec<Token> = []
+    /// Set after a heredoc's closing label: before PHP 7.3 nothing but a
+    /// semicolon may follow it on its line.
+    pub heredoc_closed: bool = false
+}
+
+pub fn Formatter.new() -> Formatter { Formatter {} }
+
+/// Format node `n` of `t` in place, starting in `state` at `indent`.
+pub fn format(mut t: Tree, n: u32, state: FormatterState, indent: u64) {
+    let fm = Formatter { state, indent }
+    fm.visit(mut t, n)
+}
+
+priv fn cc(c: u8) -> i32 { c.to_i32() }
+
+/// Token with text `s`, appended to the source.
+pub fn Tree.text_token(mut t: Tree, id: i32, s: [u8]) -> Token {
+    let a = t.src.len().to_u32()
+    for b in s { t.src.push(b) }
+    Token { id, has_value: true, value_start: a, value_end: t.src.len().to_u32() }
+}
+
+/// Token of a `[]byte` field `f` of node `n`, without a value when unset.
+priv fn value_of(t: Tree, id: i32, n: u32, f: Field) -> Token {
+    let s = t.find(n, f)
+    if s == NO_SLOT { return Token { id } }
+    let x = t.slots[s.to_u64()]
+    if x.kind != .Bytes { return Token { id } }
+    Token { id, has_value: true, value_start: x.a, value_end: x.b }
+}
+
+priv fn tok_bytes(t: Tree, tok: Token) -> Vec<u8> {
+    if !tok.has_value { return [] }
+    t.src.view_of()[tok.value_start.to_u64()..tok.value_end.to_u64()].to_vec()
+}
+
+/// Push `toks` as free-floating tokens of `tok`.
+priv fn with_ff(mut t: Tree, tok: Token, toks: Vec<Token>) -> Token {
+    let r = tok
+    r.has_ff = !toks.is_empty()
+    r.ff_start = t.ff.len().to_u32()
+    for x in toks { t.ff.push(x) }
+    r.ff_end = t.ff.len().to_u32()
+    if !r.has_ff {
+        r.ff_start = 0
+        r.ff_end = 0
+    }
+    r
+}
+
+priv fn has_items(t: Tree, n: u32, f: Field) -> bool {
+    if t.children(n, f) is .Some(xs) { !xs.is_empty() } else { false }
+}
+
+priv fn kind_is(t: Tree, n: u32, f: Field, k: Kind) -> bool {
+    if t.child(n, f) is .Some(c) { t.kind(c) == k } else { false }
+}
+
+priv fn is_identifier_or_variable(t: Tree, n: u32, f: Field) -> bool {
+    if t.child(n, f) is .Some(c) { t.kind(c) == .Identifier || t.kind(c) == .ExprVariable } else { false }
+}
+
+// ---- free-floating and tokens ----
+
+pub fn Formatter.add_ff(mut fm: Formatter, mut t: Tree, id: i32, s: [u8]) {
+    fm.ff.push(t.text_token(id, s))
+}
+
+pub fn Formatter.space(mut fm: Formatter, mut t: Tree) { fm.add_ff(mut t, T_WHITESPACE, b" ") }
+
+pub fn Formatter.newline(mut fm: Formatter, mut t: Tree) { fm.add_ff(mut t, T_WHITESPACE, b"\n") }
+
+pub fn Formatter.add_indent(mut fm: Formatter, mut t: Tree) {
+    if fm.indent < 1 { return }
+    let v: Vec<u8> = []
+    for _ in 0..fm.indent * 4 { v.push(' ') }
+    fm.add_ff(mut t, T_WHITESPACE, v)
+}
+
+/// Pending free-floating tokens, with an open tag first when still in HTML.
+pub fn Formatter.take_ff(mut fm: Formatter, mut t: Tree) -> Vec<Token> {
+    if fm.state == .Html {
+        // the tag needs whitespace after it: a newline that follows will do
+        let after_newline = false
+        if fm.ff.len() > 0 {
+            let first = fm.ff[0]
+            let v = tok_bytes(t, first)
+            after_newline = first.id == T_WHITESPACE && v.len() > 0 && v[0] == '\n'
+        }
+        let tag = if after_newline { t.text_token(T_OPEN_TAG, b"<?php") } else { t.text_token(T_OPEN_TAG, b"<?php ") }
+        let all: Vec<Token> = [tag]
+        for x in fm.ff { all.push(x) }
+        fm.ff = all
+        fm.state = .Php
+    }
+    std.mem.take(mut fm.ff)
+}
+
+/// New token `tok` taking the pending free-floating.
+pub fn Formatter.new_token(mut fm: Formatter, mut t: Tree, tok: Token) -> u32 {
+    if fm.heredoc_closed {
+        fm.heredoc_closed = false
+        if tok.id != cc(';') {
+            let nl = t.text_token(T_WHITESPACE, b"\n")
+            let all: Vec<Token> = [nl]
+            for x in fm.ff { all.push(x) }
+            fm.ff = all
+        }
+    }
+    let ff = fm.take_ff(mut t)
+    let r = with_ff(mut t, tok, ff)
+    t.add_token(r)
+}
+
+pub fn Formatter.tk(mut fm: Formatter, mut t: Tree, id: i32, s: [u8]) -> u32 {
+    let tok = t.text_token(id, s)
+    fm.new_token(mut t, tok)
+}
+
+/// Set token field `f` of `n` to a new token.
+pub fn Formatter.put(mut fm: Formatter, mut t: Tree, n: u32, f: Field, id: i32, s: [u8]) {
+    let k = fm.tk(mut t, id, s)
+    t.set_tok(n, f, k)
+}
+
+pub fn Formatter.semi(mut fm: Formatter, mut t: Tree, n: u32) { fm.put(mut t, n, .SemiColonTkn, cc(';'), b";") }
+
+/// New token with the node's value, or a copy of the existing one taking the pending free-floating.
+pub fn Formatter.value_token(mut fm: Formatter, mut t: Tree, n: u32, f: Field) {
+    if t.tok_of(n, f) is .Some(old) {
+        let ff = fm.take_ff(mut t)
+        let r = with_ff(mut t, t.tokens[old.to_u64()], ff)
+        let k = t.add_token(r)
+        t.set_tok(n, f, k)
+        return
+    }
+    let tok = value_of(t, T_STRING, n, .Value)
+    let k = fm.new_token(mut t, tok)
+    t.set_tok(n, f, k)
+}
+
+// ---- children ----
+
+pub fn Formatter.accept(mut fm: Formatter, mut t: Tree, n: u32, f: Field) {
+    if t.child(n, f) is .Some(c) { fm.visit(mut t, c) }
+}
+
+pub fn Formatter.accept_each(mut fm: Formatter, mut t: Tree, n: u32, f: Field) {
+    let .Some(xs) = t.children(n, f) else { return }
+    for c in xs { fm.visit(mut t, c) }
+}
+
+pub fn Formatter.accept_each_spaced(mut fm: Formatter, mut t: Tree, n: u32, f: Field) {
+    let .Some(xs) = t.children(n, f) else { return }
+    for c in xs {
+        fm.visit(mut t, c)
+        fm.space(mut t)
+    }
+}
+
+/// Visit list `f` with new separators; returns none for a missing or empty list.
+pub fn Formatter.format_list(mut fm: Formatter, mut t: Tree, n: u32, f: Field, sep: [u8]) -> Option<Vec<u32>> {
+    let .Some(xs) = t.children(n, f) else { return .None }
+    if xs.is_empty() { return .None }
+    let last = xs.len() - 1
+    let seps: Vec<u32> = []
+    for i in 0..xs.len() {
+        fm.visit(mut t, xs[i])
+        if i != last {
+            seps.push(fm.tk(mut t, cc(sep[0]), sep))
+            fm.space(mut t)
+        }
+    }
+    .Some(seps)
+}
+
+/// Set separator field `f` of `n`, or unset it.
+priv fn set_seps(mut t: Tree, n: u32, f: Field, move seps: Option<Vec<u32>>) {
+    match move seps {
+        .Some(v) => t.set_toks(n, f, move v),
+        .None => t.unset(n, f),
+    }
+}
+
+pub fn Formatter.list_seps(mut fm: Formatter, mut t: Tree, n: u32, f: Field, sep: [u8], seps: Field) {
+    let r = fm.format_list(mut t, n, f, sep)
+    set_seps(mut t, n, seps, move r)
+}
+
+pub fn Formatter.format_stmts(mut fm: Formatter, mut t: Tree, n: u32, f: Field) {
+    let .Some(xs) = t.children(n, f) else { return }
+    let out: Vec<u32> = []
+    let changed = false
+    for c in xs {
+        if t.kind(c) == .StmtInlineHtml {
+            // only open PHP code needs closing: not the start of a file, nor more HTML
+            if fm.state != .Html {
+                let close = t.node(.StmtNop, .None)
+                let tok = t.text_token(0, b"?>")
+                let k = t.add_token(tok)
+                t.set_tok(close, .SemiColonTkn, k)
+                out.push(close)
+                changed = true
+            }
+        } else {
+            fm.newline(mut t)
+            fm.add_indent(mut t)
+        }
+        out.push(c)
+        fm.visit(mut t, c)
+    }
+    if changed { t.set_children(n, f, move out) }
+}
+
+/// Indented statement block, closed on its own line when not empty.
+pub fn Formatter.block(mut fm: Formatter, mut t: Tree, n: u32, f: Field) {
+    if !has_items(t, n, f) { return }
+    fm.indent += 1
+    fm.format_stmts(mut t, n, f)
+    fm.indent -= 1
+    fm.newline(mut t)
+    fm.add_indent(mut t)
+}
+
+pub fn Formatter.braced_block(mut fm: Formatter, mut t: Tree, n: u32, f: Field) {
+    fm.put(mut t, n, .OpenCurlyBracketTkn, cc('{'), b"{")
+    fm.block(mut t, n, f)
+    fm.put(mut t, n, .CloseCurlyBracketTkn, cc('}'), b"}")
+}
+
+/// Lays out a property hook list as a block, one hook per line.
+pub fn Formatter.format_hooks(mut fm: Formatter, mut t: Tree, n: u32) {
+    fm.space(mut t)
+    fm.put(mut t, n, .OpenCurlyBracketTkn, cc('{'), b"{")
+    if has_items(t, n, .Hooks) {
+        fm.indent += 1
+        for h in t.children(n, .Hooks) ?? [] {
+            fm.newline(mut t)
+            fm.add_indent(mut t)
+            fm.visit(mut t, h)
+        }
+        fm.indent -= 1
+        fm.newline(mut t)
+        fm.add_indent(mut t)
+    }
+    fm.put(mut t, n, .CloseCurlyBracketTkn, cc('}'), b"}")
+}
+
+/// Lays out the open tag of a file without statements, whose end token
+/// holds what it prints, comments alone: the formatter's open tag and a
+/// newline, then the rest without the whitespace before it.
+priv fn format_open_tag(mut t: Tree, n: u32) {
+    let .Some(end) = t.tok_of(n, .EndTkn) else { return }
+    let tok = t.tokens[end.to_u64()]
+    if !tok.has_ff || tok.ff_start == tok.ff_end { return }
+    let rest: Vec<Token> = [t.text_token(T_OPEN_TAG, b"<?php\n")]
+    for j in tok.ff_start.to_u64()..tok.ff_end.to_u64() {
+        let x = t.ff[j]
+        if x.id == T_OPEN_TAG || (x.id == T_WHITESPACE && rest.len() == 1) { continue }
+        rest.push(x)
+    }
+    let r = with_ff(mut t, tok, rest)
+    let k = t.add_token(r)
+    t.set_tok(n, .EndTkn, k)
+}
+
+/// Drops open tags left on the end token: the formatter turned the
+/// preceding `?>` into `;`, so an open tag there would print inside PHP code.
+priv fn drop_trailing_open_tag(mut t: Tree, n: u32) {
+    let .Some(end) = t.tok_of(n, .EndTkn) else { return }
+    let stmts = t.children(n, .Stmts) ?? []
+    if stmts.len() > 0 && t.kind(stmts[stmts.len() - 1]) == .StmtInlineHtml { return }
+    let tok = t.tokens[end.to_u64()]
+    if !tok.has_ff { return }
+    let kept: Vec<Token> = []
+    for j in tok.ff_start.to_u64()..tok.ff_end.to_u64() {
+        let x = t.ff[j]
+        if x.id != T_OPEN_TAG { kept.push(x) }
+    }
+    let r = with_ff(mut t, tok, kept)
+    let k = t.add_token(r)
+    t.set_tok(n, .EndTkn, k)
+}
+
+/// Puts a body in braces where it ends with an if without an else, out of
+/// braces, which an else after it would belong to.
+priv fn brace_open_if(mut t: Tree, n: u32) {
+    let .Some(body) = t.child(n, .Stmt) else { return }
+    if !opens_else(t, body) { return }
+    let list = t.node(.StmtStmtList, .None)
+    t.set_children(list, .Stmts, [body])
+    t.set_child(n, .Stmt, list)
+}
+
+priv fn opens_else(t: Tree, s: u32) -> bool {
+    match t.kind(s) {
+        .StmtIf => {
+            if t.child(s, .Else) is .Some(e) {
+                if t.kind(e) != .StmtElse { return false }
+                return if t.child(e, .Stmt) is .Some(b) { opens_else(t, b) } else { false }
+            }
+            let elifs = t.children(s, .ElseIf) ?? []
+            if elifs.len() > 0 {
+                let last = elifs[elifs.len() - 1]
+                if t.kind(last) != .StmtElseIf { return false }
+                return if t.child(last, .Stmt) is .Some(b) { opens_else(t, b) } else { false }
+            }
+            true
+        },
+        .StmtWhile | .StmtFor | .StmtForeach | .StmtDeclare => {
+            if t.child(s, .Stmt) is .Some(b) { opens_else(t, b) } else { false }
+        },
+        _ => false,
+    }
+}
+
+/// Label an opening `<<<LABEL`, `<<<"LABEL"` or `<<<'LABEL'` token names, and
+/// whether it opens a nowdoc: EOT without one.
+priv struct Label {
+    text: Vec<u8>
+    nowdoc: bool
+}
+
+priv fn heredoc_label(t: Tree, n: u32) -> Label {
+    let .Some(open) = t.tok_of(n, .OpenHeredocTkn) else { return Label { text: b"EOT", nowdoc: false } }
+    let v = tok_bytes(t, t.tokens[open.to_u64()])
+    let a: u64 = 0
+    let b = v.len()
+    if b >= 3 && v[0] == '<' && v[1] == '<' && v[2] == '<' { a = 3 }
+    while a < b && (v[a] == ' ' || v[a] == '\t') { a += 1 }
+    while b > a && (v[b - 1] == '\r' || v[b - 1] == '\n') { b -= 1 }
+    let nowdoc = a < b && v[a] == '\''
+    while a < b && (v[a] == '\'' || v[a] == '"') { a += 1 }
+    while b > a && (v[b - 1] == '\'' || v[b - 1] == '"') { b -= 1 }
+    if a == b { return Label { text: b"EOT", nowdoc: false } }
+    Label { text: v.view_of()[a..b].to_vec(), nowdoc }
+}
+
+/// `label`, or one made from it, that starts no line of the heredoc's body as a whole word.
+priv fn free_label(t: Tree, n: u32, label: Vec<u8>) -> Vec<u8> {
+    let body: Vec<u8> = []
+    for part in t.children(n, .Parts) ?? [] {
+        if t.kind(part) == .ScalarEncapsedStringPart {
+            for c in tok_bytes(t, value_of(t, 0, part, .Value)) { body.push(c) }
+        }
+    }
+    let candidate = label.clone()
+    let i: u64 = 1
+    while ends_heredoc(body, candidate) {
+        candidate = label.clone()
+        let s = "$i"
+        for j in 0..s.len() { candidate.push(s.byte(j)) }
+        i += 1
+    }
+    candidate
+}
+
+/// Whether a line of `body` would end a heredoc labelled `label`: it starts,
+/// after indentation, with the label as a whole word.
+priv fn ends_heredoc(body: [u8], label: [u8]) -> bool {
+    let i: u64 = 0
+    let n = body.len()
+    while i <= n {
+        let e = i
+        while e < n && body[e] != '\n' { e += 1 }
+        let s = i
+        while s < e && (body[s] == ' ' || body[s] == '\t') { s += 1 }
+        if e - s >= label.len() {
+            let same = true
+            for j in 0..label.len() {
+                if body[s + j] != label[j] {
+                    same = false
+                    break
+                }
+            }
+            if same {
+                let k = s + label.len()
+                if k == e { return true }
+                let next = body[k]
+                let word = next == '_' || (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') || (next >= '0' && next <= '9') || next >= 0x80
+                if !word { return true }
+            }
+        }
+        i = e + 1
+    }
+    false
+}
+
+// ---- shapes ----
+
+pub fn Formatter.prefix(mut fm: Formatter, mut t: Tree, n: u32, f: Field, id: i32, s: [u8], expr: Field) {
+    fm.put(mut t, n, f, id, s)
+    fm.accept(mut t, n, expr)
+}
+
+pub fn Formatter.prefix_spaced(mut fm: Formatter, mut t: Tree, n: u32, f: Field, id: i32, s: [u8], expr: Field) {
+    fm.put(mut t, n, f, id, s)
+    fm.space(mut t)
+    fm.accept(mut t, n, expr)
+}
+
+pub fn Formatter.infix(mut fm: Formatter, mut t: Tree, n: u32, left: Field, f: Field, id: i32, s: [u8], right: Field) {
+    fm.accept(mut t, n, left)
+    fm.space(mut t)
+    fm.put(mut t, n, f, id, s)
+    fm.space(mut t)
+    fm.accept(mut t, n, right)
+}
+
+pub fn Formatter.op(mut fm: Formatter, mut t: Tree, n: u32, id: i32, s: [u8]) {
+    fm.infix(mut t, n, .Left, .OpTkn, id, s, .Right)
+}
+
+pub fn Formatter.assign(mut fm: Formatter, mut t: Tree, n: u32, id: i32, s: [u8]) {
+    fm.infix(mut t, n, .Var, .EqualTkn, id, s, .Expr)
+}
+
+pub fn Formatter.cast(mut fm: Formatter, mut t: Tree, n: u32, id: i32, s: [u8]) {
+    fm.prefix(mut t, n, .CastTkn, id, s, .Expr)
+}
+
+/// Names keep their separator tokens; new ones are made only for their free-floating.
+pub fn Formatter.name_parts(mut fm: Formatter, mut t: Tree, n: u32) {
+    let .Some(xs) = t.children(n, .Parts) else { return }
+    let last = if xs.len() > 0 { xs.len() - 1 } else { 0 }
+    for i in 0..xs.len() {
+        fm.visit(mut t, xs[i])
+        if i != last { let _ = fm.tk(mut t, T_NS_SEPARATOR, b"\\") }
+    }
+}
+
+pub fn Formatter.type_list(mut fm: Formatter, mut t: Tree, n: u32, id: i32, s: [u8]) {
+    let xs = t.children(n, .Types) ?? []
+    let seps: Vec<u32> = []
+    for i in 0..xs.len() {
+        fm.visit(mut t, xs[i])
+        if i + 1 != xs.len() { seps.push(fm.tk(mut t, id, s)) }
+    }
+    t.set_toks(n, .SeparatorTkns, move seps)
+}
+
+/// Braces a variable name a dimension follows: PHP 5 reads `$$a['b']` as
+/// `${$a['b']}` and `$a->$b['c']` as `$a->{$b['c']}`.
+pub fn Formatter.brace_dimension_base(mut fm: Formatter, mut t: Tree, n: u32) {
+    let .Some(base) = t.child(n, .Var) else { return }
+    let k = t.kind(base)
+    let ok = (k == .ExprVariable && kind_is(t, base, .Name, .ExprVariable))
+        || ((k == .ExprPropertyFetch || k == .ExprNullsafePropertyFetch) && kind_is(t, base, .Prop, .ExprVariable))
+    if !ok { return }
+    fm.put(mut t, base, .OpenCurlyBracketTkn, cc('{'), b"{")
+    fm.put(mut t, base, .CloseCurlyBracketTkn, cc('}'), b"}")
+}
+
+/// Curly braces around a member name that is not an identifier or a variable.
+pub fn Formatter.member_braces(mut fm: Formatter, mut t: Tree, n: u32, member: Field) {
+    t.unset(n, .OpenCurlyBracketTkn)
+    t.unset(n, .CloseCurlyBracketTkn)
+    if !is_identifier_or_variable(t, n, member) {
+        fm.put(mut t, n, .OpenCurlyBracketTkn, cc('{'), b"{")
+        fm.put(mut t, n, .CloseCurlyBracketTkn, cc('}'), b"}")
+    }
+}
+
+/// `(` args `)` with new separators, the args field `f`.
+pub fn Formatter.parens(mut fm: Formatter, mut t: Tree, n: u32, f: Field) {
+    fm.put(mut t, n, .OpenParenthesisTkn, cc('('), b"(")
+    fm.list_seps(mut t, n, f, b",", .SeparatorTkns)
+    fm.put(mut t, n, .CloseParenthesisTkn, cc(')'), b")")
+}
+
+/// `(` expr `)`.
+pub fn Formatter.paren_expr(mut fm: Formatter, mut t: Tree, n: u32, f: Field) {
+    fm.put(mut t, n, .OpenParenthesisTkn, cc('('), b"(")
+    fm.accept(mut t, n, f)
+    fm.put(mut t, n, .CloseParenthesisTkn, cc(')'), b")")
+}
+
+pub fn Formatter.return_type(mut fm: Formatter, mut t: Tree, n: u32) {
+    if t.has(n, .ReturnType) {
+        fm.put(mut t, n, .ColonTkn, cc(':'), b":")
+        fm.space(mut t)
+        fm.accept(mut t, n, .ReturnType)
+    }
+}
+
+pub fn Formatter.optional_amp(mut fm: Formatter, mut t: Tree, n: u32) {
+    if t.has(n, .AmpersandTkn) { fm.put(mut t, n, .AmpersandTkn, cc('&'), b"&") }
+}
+
+/// `= expr` when the expression is set.
+pub fn Formatter.optional_init(mut fm: Formatter, mut t: Tree, n: u32, f: Field) {
+    if t.has(n, f) {
+        fm.space(mut t)
+        fm.put(mut t, n, .EqualTkn, cc('='), b"=")
+        fm.space(mut t)
+        fm.accept(mut t, n, f)
+    }
+}
+
+/// Keyword, then the optional expression, then `;`.
+pub fn Formatter.keyword_stmt(mut fm: Formatter, mut t: Tree, n: u32, f: Field, id: i32, s: [u8]) {
+    fm.put(mut t, n, f, id, s)
+    if t.has(n, .Expr) {
+        fm.space(mut t)
+        fm.accept(mut t, n, .Expr)
+    }
+    fm.semi(mut t, n)
+}
+
+/// Keyword, a space, then a list with separators and `;`.
+pub fn Formatter.keyword_list(mut fm: Formatter, mut t: Tree, n: u32, f: Field, id: i32, s: [u8], list: Field) {
+    fm.put(mut t, n, f, id, s)
+    fm.space(mut t)
+    fm.list_seps(mut t, n, list, b",", .SeparatorTkns)
+    fm.semi(mut t, n)
+}
+
+// ---- nodes ----
+
+pub fn Formatter.visit(mut fm: Formatter, mut t: Tree, n: u32) {
+    match t.kind(n) {
+        .Root => fm.root(mut t, n),
+        .Nullable => fm.prefix(mut t, n, .QuestionTkn, cc('?'), b"?", .Expr),
+        .Union => fm.type_list(mut t, n, cc('|'), b"|"),
+        .Intersection => fm.type_list(mut t, n, cc('&'), b"&"),
+        .Parameter => fm.parameter(mut t, n),
+        .PropertyHook => fm.property_hook(mut t, n),
+        .Identifier => fm.value_token(mut t, n, .IdentifierTkn),
+        .Argument => fm.argument(mut t, n),
+        .Attribute => {
+            fm.accept(mut t, n, .Name)
+            fm.parens(mut t, n, .Args)
+        },
+        .AttributeGroup => {
+            fm.put(mut t, n, .OpenAttributeTkn, T_ATTRIBUTE, b"#[")
+            fm.list_seps(mut t, n, .Attrs, b",", .SeparatorTkns)
+            fm.put(mut t, n, .CloseAttributeTkn, cc(']'), b"]")
+        },
+        .StmtBreak => fm.keyword_stmt(mut t, n, .BreakTkn, T_BREAK, b"break"),
+        .StmtCase => {
+            fm.prefix_spaced(mut t, n, .CaseTkn, T_CASE, b"case", .Cond)
+            fm.put(mut t, n, .CaseSeparatorTkn, cc(':'), b":")
+            fm.indent += 1
+            fm.format_stmts(mut t, n, .Stmts)
+            fm.indent -= 1
+        },
+        .StmtCatch => fm.stmt_catch(mut t, n),
+        .StmtClass => fm.stmt_class(mut t, n),
+        .StmtClassConstList => {
+            fm.accept_each_spaced(mut t, n, .Modifiers)
+            fm.put(mut t, n, .ConstTkn, T_CONST, b"const")
+            fm.space(mut t)
+            if t.has(n, .Type) {
+                fm.accept(mut t, n, .Type)
+                fm.space(mut t)
+            }
+            fm.list_seps(mut t, n, .Consts, b",", .SeparatorTkns)
+            fm.semi(mut t, n)
+        },
+        .StmtClassMethod => {
+            fm.accept_each_spaced(mut t, n, .Modifiers)
+            fm.put(mut t, n, .FunctionTkn, T_FUNCTION, b"function")
+            fm.space(mut t)
+            fm.optional_amp(mut t, n)
+            fm.accept(mut t, n, .Name)
+            fm.parens(mut t, n, .Params)
+            fm.return_type(mut t, n)
+            fm.space(mut t)
+            fm.accept(mut t, n, .Stmt)
+        },
+        .StmtConstList => fm.keyword_list(mut t, n, .ConstTkn, T_CONST, b"const", .Consts),
+        .StmtConstant => fm.infix(mut t, n, .Name, .EqualTkn, cc('='), b"=", .Expr),
+        .StmtContinue => fm.keyword_stmt(mut t, n, .ContinueTkn, T_CONTINUE, b"continue"),
+        .StmtDeclare => {
+            t.unset(n, .ColonTkn)
+            t.unset(n, .EndDeclareTkn)
+            t.unset(n, .SemiColonTkn)
+            fm.put(mut t, n, .DeclareTkn, T_DECLARE, b"declare")
+            fm.parens(mut t, n, .Consts)
+            fm.space(mut t)
+            fm.accept(mut t, n, .Stmt)
+        },
+        .StmtDefault => {
+            fm.put(mut t, n, .DefaultTkn, T_DEFAULT, b"default")
+            fm.put(mut t, n, .CaseSeparatorTkn, cc(':'), b":")
+            fm.indent += 1
+            fm.format_stmts(mut t, n, .Stmts)
+            fm.indent -= 1
+        },
+        .StmtDo => {
+            fm.prefix_spaced(mut t, n, .DoTkn, T_DO, b"do", .Stmt)
+            fm.space(mut t)
+            fm.put(mut t, n, .WhileTkn, T_WHILE, b"while")
+            fm.paren_expr(mut t, n, .Cond)
+            fm.semi(mut t, n)
+        },
+        .StmtEcho => fm.keyword_list(mut t, n, .EchoTkn, T_ECHO, b"echo", .Exprs),
+        .StmtElse => {
+            t.unset(n, .ColonTkn)
+            fm.prefix_spaced(mut t, n, .ElseTkn, T_ELSE, b"else", .Stmt)
+        },
+        .StmtElseIf => {
+            t.unset(n, .ColonTkn)
+            fm.put(mut t, n, .ElseIfTkn, T_ELSEIF, b"elseif")
+            fm.space(mut t)
+            fm.paren_expr(mut t, n, .Cond)
+            fm.space(mut t)
+            fm.accept(mut t, n, .Stmt)
+        },
+        .StmtExpression => {
+            fm.accept(mut t, n, .Expr)
+            fm.semi(mut t, n)
+        },
+        .StmtFinally => {
+            fm.put(mut t, n, .FinallyTkn, T_FINALLY, b"finally")
+            fm.space(mut t)
+            fm.braced_block(mut t, n, .Stmts)
+        },
+        .StmtFor => fm.stmt_for(mut t, n),
+        .StmtForeach => fm.stmt_foreach(mut t, n),
+        .StmtFunction => {
+            fm.put(mut t, n, .FunctionTkn, T_FUNCTION, b"function")
+            fm.space(mut t)
+            fm.optional_amp(mut t, n)
+            fm.accept(mut t, n, .Name)
+            fm.parens(mut t, n, .Params)
+            fm.return_type(mut t, n)
+            fm.space(mut t)
+            fm.braced_block(mut t, n, .Stmts)
+        },
+        .StmtGlobal => fm.keyword_list(mut t, n, .GlobalTkn, T_GLOBAL, b"global", .Vars),
+        .StmtGoto => {
+            fm.prefix_spaced(mut t, n, .GotoTkn, T_GOTO, b"goto", .Label)
+            fm.semi(mut t, n)
+        },
+        .StmtHaltCompiler => {
+            fm.put(mut t, n, .HaltCompilerTkn, T_HALT_COMPILER, b"__halt_compiler")
+            fm.put(mut t, n, .OpenParenthesisTkn, cc('('), b"(")
+            fm.put(mut t, n, .CloseParenthesisTkn, cc(')'), b")")
+            fm.semi(mut t, n)
+        },
+        .StmtIf => fm.stmt_if(mut t, n),
+        .StmtInlineHtml => fm.stmt_inline_html(mut t, n),
+        .StmtEnum => {
+            fm.prefix_spaced(mut t, n, .EnumTkn, T_ENUM, b"enum", .Name)
+            if t.has(n, .Type) {
+                fm.put(mut t, n, .ColonTkn, cc(':'), b":")
+                fm.accept(mut t, n, .Type)
+            }
+            fm.space(mut t)
+            fm.implements(mut t, n)
+            fm.braced_block(mut t, n, .Stmts)
+        },
+        .StmtEnumCase => {
+            fm.prefix_spaced(mut t, n, .CaseTkn, T_CASE, b"case", .Name)
+            fm.optional_init(mut t, n, .Expr)
+            fm.semi(mut t, n)
+        },
+        .StmtInterface => {
+            fm.prefix_spaced(mut t, n, .InterfaceTkn, T_INTERFACE, b"interface", .Name)
+            fm.space(mut t)
+            if t.has(n, .Extends) {
+                fm.put(mut t, n, .ExtendsTkn, T_EXTENDS, b"extends")
+                fm.space(mut t)
+                fm.list_seps(mut t, n, .Extends, b",", .ExtendsSeparatorTkns)
+                fm.space(mut t)
+            }
+            fm.braced_block(mut t, n, .Stmts)
+        },
+        .StmtLabel => {
+            fm.accept(mut t, n, .Name)
+            fm.put(mut t, n, .ColonTkn, cc(':'), b":")
+        },
+        .StmtNamespace => {
+            t.unset(n, .OpenCurlyBracketTkn)
+            t.unset(n, .CloseCurlyBracketTkn)
+            t.unset(n, .SemiColonTkn)
+            fm.put(mut t, n, .NsTkn, T_NAMESPACE, b"namespace")
+            if t.has(n, .Name) {
+                fm.space(mut t)
+                fm.accept(mut t, n, .Name)
+            }
+            if has_items(t, n, .Stmts) {
+                fm.space(mut t)
+                fm.braced_block(mut t, n, .Stmts)
+            } else {
+                fm.semi(mut t, n)
+            }
+        },
+        .StmtNop => fm.semi(mut t, n),
+        .StmtProperty | .StmtStaticVar => {
+            fm.accept(mut t, n, .Var)
+            fm.optional_init(mut t, n, .Expr)
+        },
+        .StmtPropertyList => {
+            fm.accept_each_spaced(mut t, n, .Modifiers)
+            if t.has(n, .Type) {
+                fm.accept(mut t, n, .Type)
+                fm.space(mut t)
+            }
+            fm.list_seps(mut t, n, .Props, b",", .SeparatorTkns)
+            if t.has(n, .Hooks) {
+                fm.format_hooks(mut t, n)
+                t.unset(n, .SemiColonTkn)
+            } else {
+                fm.semi(mut t, n)
+            }
+        },
+        .StmtReturn => fm.keyword_stmt(mut t, n, .ReturnTkn, T_RETURN, b"return"),
+        .StmtStatic => fm.keyword_list(mut t, n, .StaticTkn, T_STATIC, b"static", .Vars),
+        .StmtStmtList => fm.braced_block(mut t, n, .Stmts),
+        .StmtSwitch => {
+            t.unset(n, .CaseSeparatorTkn)
+            t.unset(n, .ColonTkn)
+            t.unset(n, .EndSwitchTkn)
+            t.unset(n, .SemiColonTkn)
+            fm.put(mut t, n, .SwitchTkn, T_SWITCH, b"switch")
+            fm.paren_expr(mut t, n, .Cond)
+            fm.space(mut t)
+            fm.braced_block(mut t, n, .Cases)
+        },
+        .StmtThrow => {
+            fm.prefix_spaced(mut t, n, .ThrowTkn, T_THROW, b"throw", .Expr)
+            fm.semi(mut t, n)
+        },
+        .StmtTrait => {
+            fm.prefix_spaced(mut t, n, .TraitTkn, T_TRAIT, b"trait", .Name)
+            fm.space(mut t)
+            fm.braced_block(mut t, n, .Stmts)
+        },
+        .StmtTraitUse => {
+            fm.put(mut t, n, .UseTkn, T_USE, b"use")
+            fm.space(mut t)
+            fm.list_seps(mut t, n, .Traits, b",", .SeparatorTkns)
+            t.unset(n, .OpenCurlyBracketTkn)
+            t.unset(n, .CloseCurlyBracketTkn)
+            t.unset(n, .SemiColonTkn)
+            if has_items(t, n, .Adaptations) {
+                fm.space(mut t)
+                fm.put(mut t, n, .OpenCurlyBracketTkn, cc('{'), b"{")
+                fm.block(mut t, n, .Adaptations)
+                fm.put(mut t, n, .CloseCurlyBracketTkn, cc('}'), b"}")
+            } else {
+                fm.semi(mut t, n)
+            }
+        },
+        .StmtTraitUseAlias => {
+            fm.trait_method(mut t, n)
+            fm.space(mut t)
+            fm.put(mut t, n, .AsTkn, T_AS, b"as")
+            if t.has(n, .Modifier) {
+                fm.space(mut t)
+                fm.accept(mut t, n, .Modifier)
+            }
+            if t.has(n, .Alias) {
+                fm.space(mut t)
+                fm.accept(mut t, n, .Alias)
+            }
+            fm.semi(mut t, n)
+        },
+        .StmtTraitUsePrecedence => {
+            fm.trait_method(mut t, n)
+            fm.space(mut t)
+            fm.put(mut t, n, .InsteadofTkn, T_INSTEADOF, b"insteadof")
+            fm.space(mut t)
+            fm.list_seps(mut t, n, .Insteadof, b",", .SeparatorTkns)
+            fm.semi(mut t, n)
+        },
+        .StmtTry => {
+            fm.put(mut t, n, .TryTkn, T_TRY, b"try")
+            fm.space(mut t)
+            fm.braced_block(mut t, n, .Stmts)
+            for c in t.children(n, .Catches) ?? [] {
+                fm.space(mut t)
+                fm.visit(mut t, c)
+            }
+            if t.has(n, .Finally) {
+                fm.space(mut t)
+                fm.accept(mut t, n, .Finally)
+            }
+        },
+        .StmtUnset => {
+            fm.put(mut t, n, .UnsetTkn, T_UNSET, b"unset")
+            fm.parens(mut t, n, .Vars)
+            fm.semi(mut t, n)
+        },
+        .StmtUseList => {
+            fm.use_head(mut t, n)
+            fm.list_seps(mut t, n, .Uses, b",", .SeparatorTkns)
+            fm.semi(mut t, n)
+        },
+        .StmtGroupUseList => {
+            fm.use_head(mut t, n)
+            t.unset(n, .LeadingNsSeparatorTkn)
+            fm.accept(mut t, n, .Prefix)
+            fm.put(mut t, n, .NsSeparatorTkn, T_NS_SEPARATOR, b"\\")
+            fm.put(mut t, n, .OpenCurlyBracketTkn, cc('{'), b"{")
+            fm.list_seps(mut t, n, .Uses, b",", .SeparatorTkns)
+            fm.put(mut t, n, .CloseCurlyBracketTkn, cc('}'), b"}")
+            fm.semi(mut t, n)
+        },
+        .StmtUse => {
+            if t.has(n, .Type) {
+                fm.accept(mut t, n, .Type)
+                fm.space(mut t)
+            }
+            t.unset(n, .NsSeparatorTkn)
+            fm.accept(mut t, n, .Uses)
+            if t.has(n, .Alias) {
+                fm.space(mut t)
+                fm.put(mut t, n, .AsTkn, T_AS, b"as")
+                fm.space(mut t)
+                fm.accept(mut t, n, .Alias)
+            }
+        },
+        .StmtWhile => {
+            t.unset(n, .ColonTkn)
+            t.unset(n, .EndWhileTkn)
+            t.unset(n, .SemiColonTkn)
+            fm.put(mut t, n, .WhileTkn, T_WHILE, b"while")
+            fm.paren_expr(mut t, n, .Cond)
+            fm.space(mut t)
+            fm.accept(mut t, n, .Stmt)
+        },
+        .ExprArray => {
+            fm.put(mut t, n, .ArrayTkn, T_ARRAY, b"array")
+            fm.put(mut t, n, .OpenBracketTkn, cc('('), b"(")
+            fm.list_seps(mut t, n, .Items, b",", .SeparatorTkns)
+            fm.put(mut t, n, .CloseBracketTkn, cc(')'), b")")
+        },
+        .ExprArrayDimFetch => {
+            fm.accept(mut t, n, .Var)
+            fm.brace_dimension_base(mut t, n)
+            fm.put(mut t, n, .OpenBracketTkn, cc('['), b"[")
+            fm.accept(mut t, n, .Dim)
+            fm.put(mut t, n, .CloseBracketTkn, cc(']'), b"]")
+        },
+        .ExprArrayItem => {
+            if t.has(n, .EllipsisTkn) { fm.put(mut t, n, .EllipsisTkn, T_ELLIPSIS, b"...") }
+            if t.has(n, .Key) {
+                fm.accept(mut t, n, .Key)
+                fm.space(mut t)
+                fm.put(mut t, n, .DoubleArrowTkn, T_DOUBLE_ARROW, b"=>")
+                fm.space(mut t)
+            }
+            fm.accept(mut t, n, .Val)
+        },
+        .ExprArrowFunction => {
+            fm.static_prefix(mut t, n)
+            fm.put(mut t, n, .FnTkn, T_FN, b"fn")
+            fm.optional_amp(mut t, n)
+            fm.parens(mut t, n, .Params)
+            t.unset(n, .ColonTkn)
+            fm.return_type(mut t, n)
+            fm.space(mut t)
+            fm.put(mut t, n, .DoubleArrowTkn, T_DOUBLE_ARROW, b"=>")
+            fm.space(mut t)
+            fm.accept(mut t, n, .Expr)
+        },
+        .ExprBrackets => fm.paren_expr(mut t, n, .Expr),
+        .ExprBitwiseNot => fm.prefix(mut t, n, .TildaTkn, cc('~'), b"~", .Expr),
+        .ExprBooleanNot => fm.prefix(mut t, n, .ExclamationTkn, cc('!'), b"!", .Expr),
+        .ExprClassConstFetch => {
+            fm.accept(mut t, n, .Class)
+            fm.put(mut t, n, .DoubleColonTkn, T_PAAMAYIM_NEKUDOTAYIM, b"::")
+            t.unset(n, .OpenCurlyBracketTkn)
+            t.unset(n, .CloseCurlyBracketTkn)
+            if !kind_is(t, n, .Const, .Identifier) {
+                fm.put(mut t, n, .OpenCurlyBracketTkn, cc('{'), b"{")
+                fm.put(mut t, n, .CloseCurlyBracketTkn, cc('}'), b"}")
+            }
+            fm.accept(mut t, n, .Const)
+        },
+        .ExprClone => fm.prefix_spaced(mut t, n, .CloneTkn, T_CLONE, b"clone", .Expr),
+        .ExprThrow => fm.prefix_spaced(mut t, n, .ThrowTkn, T_THROW, b"throw", .Expr),
+        .ExprClosure => fm.expr_closure(mut t, n),
+        .ExprClosureUse => {
+            fm.optional_amp(mut t, n)
+            fm.accept(mut t, n, .Var)
+        },
+        .ExprConstFetch => fm.accept(mut t, n, .Const),
+        .ExprEmpty => {
+            fm.put(mut t, n, .EmptyTkn, T_EMPTY, b"empty")
+            fm.paren_expr(mut t, n, .Expr)
+        },
+        .ExprErrorSuppress => fm.prefix(mut t, n, .AtTkn, cc('@'), b"@", .Expr),
+        .ExprEval => {
+            fm.put(mut t, n, .EvalTkn, T_EVAL, b"eval")
+            fm.paren_expr(mut t, n, .Expr)
+        },
+        .ExprExit => {
+            fm.put(mut t, n, .ExitTkn, T_EVAL, b"exit")
+            t.unset(n, .OpenParenthesisTkn)
+            t.unset(n, .CloseParenthesisTkn)
+            if t.has(n, .Expr) { fm.paren_expr(mut t, n, .Expr) }
+        },
+        .ExprFunctionCall => {
+            fm.accept(mut t, n, .Function)
+            fm.parens(mut t, n, .Args)
+        },
+        .ExprInclude => fm.prefix_spaced(mut t, n, .IncludeOnceTkn, T_INCLUDE, b"include", .Expr),
+        .ExprIncludeOnce => fm.prefix_spaced(mut t, n, .IncludeOnceTkn, T_INCLUDE_ONCE, b"include_once", .Expr),
+        .ExprInstanceOf => fm.infix(mut t, n, .Expr, .InstanceOfTkn, T_INSTANCEOF, b"instanceof", .Class),
+        .ExprIsset => {
+            fm.put(mut t, n, .IssetTkn, T_ISSET, b"isset")
+            fm.parens(mut t, n, .Vars)
+        },
+        .ExprList => {
+            fm.put(mut t, n, .ListTkn, T_LIST, b"list")
+            fm.put(mut t, n, .OpenBracketTkn, cc('('), b"(")
+            fm.list_seps(mut t, n, .Items, b",", .SeparatorTkns)
+            fm.put(mut t, n, .CloseBracketTkn, cc(')'), b")")
+        },
+        .ExprMethodCall => fm.method_call(mut t, n, T_OBJECT_OPERATOR, b"->"),
+        .ExprNullsafeMethodCall => fm.method_call(mut t, n, T_NULLSAFE_OBJECT_OPERATOR, b"?->"),
+        .ExprNullsafePropertyFetch => fm.property_fetch(mut t, n, T_NULLSAFE_OBJECT_OPERATOR, b"?->"),
+        .ExprNew => {
+            fm.prefix_spaced(mut t, n, .NewTkn, T_NEW, b"new", .Class)
+            t.unset(n, .SeparatorTkns)
+            t.unset(n, .OpenParenthesisTkn)
+            t.unset(n, .CloseParenthesisTkn)
+            if has_items(t, n, .Args) { fm.parens(mut t, n, .Args) }
+        },
+        .ExprPostDec => {
+            fm.accept(mut t, n, .Var)
+            fm.put(mut t, n, .DecTkn, T_DEC, b"--")
+        },
+        .ExprPostInc => {
+            fm.accept(mut t, n, .Var)
+            fm.put(mut t, n, .IncTkn, T_INC, b"++")
+        },
+        .ExprPreDec => fm.prefix(mut t, n, .DecTkn, T_DEC, b"--", .Var),
+        .ExprPreInc => fm.prefix(mut t, n, .IncTkn, T_INC, b"++", .Var),
+        .ExprPrint => fm.prefix_spaced(mut t, n, .PrintTkn, T_PRINT, b"print", .Expr),
+        .ExprPropertyFetch => fm.property_fetch(mut t, n, T_OBJECT_OPERATOR, b"->"),
+        .ExprRequire => fm.prefix_spaced(mut t, n, .RequireTkn, T_REQUIRE, b"require", .Expr),
+        .ExprRequireOnce => fm.prefix_spaced(mut t, n, .RequireOnceTkn, T_REQUIRE_ONCE, b"require_once", .Expr),
+        .ExprShellExec => {
+            fm.put(mut t, n, .OpenBacktickTkn, cc('`'), b"`")
+            fm.accept_each(mut t, n, .Parts)
+            fm.put(mut t, n, .CloseBacktickTkn, cc('`'), b"`")
+        },
+        .ExprStaticCall => {
+            fm.accept(mut t, n, .Class)
+            fm.put(mut t, n, .DoubleColonTkn, T_PAAMAYIM_NEKUDOTAYIM, b"::")
+            fm.member_braces(mut t, n, .Call)
+            fm.accept(mut t, n, .Call)
+            fm.parens(mut t, n, .Args)
+        },
+        .ExprStaticPropertyFetch => {
+            fm.accept(mut t, n, .Class)
+            fm.put(mut t, n, .DoubleColonTkn, T_PAAMAYIM_NEKUDOTAYIM, b"::")
+            fm.accept(mut t, n, .Prop)
+        },
+        .ExprTernary => {
+            fm.accept(mut t, n, .Cond)
+            fm.space(mut t)
+            fm.put(mut t, n, .QuestionTkn, cc('?'), b"?")
+            if t.has(n, .IfTrue) {
+                fm.space(mut t)
+                fm.accept(mut t, n, .IfTrue)
+                fm.space(mut t)
+            }
+            fm.put(mut t, n, .ColonTkn, cc(':'), b":")
+            fm.space(mut t)
+            fm.accept(mut t, n, .IfFalse)
+        },
+        .ExprMatch => {
+            fm.put(mut t, n, .MatchTkn, T_MATCH, b"match")
+            fm.space(mut t)
+            fm.paren_expr(mut t, n, .Expr)
+            fm.space(mut t)
+            fm.put(mut t, n, .OpenCurlyBracketTkn, cc('{'), b"{")
+            fm.list_seps(mut t, n, .Arms, b",", .SeparatorTkns)
+            fm.put(mut t, n, .CloseCurlyBracketTkn, cc('}'), b"}")
+        },
+        .MatchArm => {
+            if t.has(n, .DefaultTkn) {
+                fm.put(mut t, n, .DefaultTkn, T_DEFAULT, b"default")
+            } else {
+                fm.list_seps(mut t, n, .Exprs, b",", .SeparatorTkns)
+            }
+            fm.space(mut t)
+            fm.put(mut t, n, .DoubleArrowTkn, T_DOUBLE_ARROW, b"=>")
+            fm.space(mut t)
+            fm.accept(mut t, n, .ReturnExpr)
+        },
+        .ExprUnaryMinus => fm.prefix(mut t, n, .MinusTkn, cc('-'), b"-", .Expr),
+        .ExprUnaryPlus => fm.prefix(mut t, n, .PlusTkn, cc('+'), b"+", .Expr),
+        .ExprVariable => {
+            if !kind_is(t, n, .Name, .Identifier) { fm.put(mut t, n, .DollarTkn, cc('$'), b"$") }
+            fm.member_braces(mut t, n, .Name)
+            fm.accept(mut t, n, .Name)
+        },
+        .ExprYield => {
+            fm.put(mut t, n, .YieldTkn, T_YIELD, b"yield")
+            fm.space(mut t)
+            if t.has(n, .Key) {
+                fm.accept(mut t, n, .Key)
+                fm.space(mut t)
+                fm.put(mut t, n, .DoubleArrowTkn, T_DOUBLE_ARROW, b"=>")
+                fm.space(mut t)
+            }
+            fm.accept(mut t, n, .Val)
+        },
+        .ExprYieldFrom => fm.prefix_spaced(mut t, n, .YieldFromTkn, T_YIELD_FROM, b"yield from", .Expr),
+        .ExprAssign => fm.assign(mut t, n, cc('='), b"="),
+        .ExprAssignReference => {
+            fm.accept(mut t, n, .Var)
+            fm.space(mut t)
+            fm.put(mut t, n, .EqualTkn, cc('='), b"=")
+            fm.put(mut t, n, .AmpersandTkn, cc('&'), b"&")
+            fm.space(mut t)
+            fm.accept(mut t, n, .Expr)
+        },
+        .ExprAssignBitwiseAnd => fm.assign(mut t, n, T_AND_EQUAL, b"&="),
+        .ExprAssignBitwiseOr => fm.assign(mut t, n, T_OR_EQUAL, b"|="),
+        .ExprAssignBitwiseXor => fm.assign(mut t, n, T_XOR_EQUAL, b"^="),
+        .ExprAssignCoalesce => fm.assign(mut t, n, T_COALESCE_EQUAL, b"??="),
+        .ExprAssignConcat => fm.assign(mut t, n, T_CONCAT_EQUAL, b".="),
+        .ExprAssignDiv => fm.assign(mut t, n, T_DIV_EQUAL, b"/="),
+        .ExprAssignMinus => fm.assign(mut t, n, T_MINUS_EQUAL, b"-="),
+        .ExprAssignMod => fm.assign(mut t, n, T_MOD_EQUAL, b"%="),
+        .ExprAssignMul => fm.assign(mut t, n, T_MUL_EQUAL, b"*="),
+        .ExprAssignPlus => fm.assign(mut t, n, T_PLUS_EQUAL, b"+="),
+        .ExprAssignPow => fm.assign(mut t, n, T_POW_EQUAL, b"**="),
+        .ExprAssignShiftLeft => fm.assign(mut t, n, T_SL_EQUAL, b"<<="),
+        .ExprAssignShiftRight => fm.assign(mut t, n, T_SR_EQUAL, b">>="),
+        .ExprBinaryBitwiseAnd => fm.op(mut t, n, cc('&'), b"&"),
+        .ExprBinaryBitwiseOr => fm.op(mut t, n, cc('|'), b"|"),
+        .ExprBinaryBitwiseXor => fm.op(mut t, n, cc('^'), b"^"),
+        .ExprBinaryBooleanAnd => fm.op(mut t, n, T_BOOLEAN_AND, b"&&"),
+        .ExprBinaryBooleanOr => fm.op(mut t, n, T_BOOLEAN_OR, b"||"),
+        .ExprBinaryCoalesce => fm.op(mut t, n, T_COALESCE, b"??"),
+        .ExprBinaryPipe => fm.op(mut t, n, T_PIPE, b"|>"),
+        .ExprBinaryConcat => fm.op(mut t, n, cc('.'), b"."),
+        .ExprBinaryDiv => fm.op(mut t, n, cc('/'), b"/"),
+        .ExprBinaryEqual => fm.op(mut t, n, T_IS_EQUAL, b"=="),
+        .ExprBinaryGreater => fm.op(mut t, n, cc('>'), b">"),
+        .ExprBinaryGreaterOrEqual => fm.op(mut t, n, T_IS_GREATER_OR_EQUAL, b">="),
+        .ExprBinaryIdentical => fm.op(mut t, n, T_IS_IDENTICAL, b"==="),
+        .ExprBinaryLogicalAnd => fm.op(mut t, n, T_LOGICAL_AND, b"and"),
+        .ExprBinaryLogicalOr => fm.op(mut t, n, T_LOGICAL_OR, b"or"),
+        .ExprBinaryLogicalXor => fm.op(mut t, n, T_LOGICAL_XOR, b"xor"),
+        .ExprBinaryMinus => fm.op(mut t, n, cc('-'), b"-"),
+        .ExprBinaryMod => fm.op(mut t, n, cc('%'), b"%"),
+        .ExprBinaryMul => fm.op(mut t, n, cc('*'), b"*"),
+        .ExprBinaryNotEqual => fm.op(mut t, n, T_IS_NOT_EQUAL, b"!="),
+        .ExprBinaryNotIdentical => fm.op(mut t, n, T_IS_NOT_IDENTICAL, b"!=="),
+        .ExprBinaryPlus => fm.op(mut t, n, cc('+'), b"+"),
+        .ExprBinaryPow => fm.op(mut t, n, T_POW, b"**"),
+        .ExprBinaryShiftLeft => fm.op(mut t, n, T_SL, b"<<"),
+        .ExprBinaryShiftRight => fm.op(mut t, n, T_SR, b">>"),
+        .ExprBinarySmaller => fm.op(mut t, n, cc('<'), b"<"),
+        .ExprBinarySmallerOrEqual => fm.op(mut t, n, T_IS_SMALLER_OR_EQUAL, b"<="),
+        .ExprBinarySpaceship => fm.op(mut t, n, T_SPACESHIP, b"<=>"),
+        .ExprCastArray => fm.cast(mut t, n, T_ARRAY_CAST, b"(array)"),
+        .ExprCastBool => fm.cast(mut t, n, T_BOOL_CAST, b"(bool)"),
+        .ExprCastDouble => fm.cast(mut t, n, T_DOUBLE_CAST, b"(float)"),
+        .ExprCastInt => fm.cast(mut t, n, T_INT_CAST, b"(int)"),
+        .ExprCastObject => fm.cast(mut t, n, T_OBJECT_CAST, b"(object)"),
+        .ExprCastString => fm.cast(mut t, n, T_STRING_CAST, b"(string)"),
+        .ExprCastUnset => fm.cast(mut t, n, T_UNSET_CAST, b"(unset)"),
+        .ExprCastVoid => fm.cast(mut t, n, T_VOID_CAST, b"(void)"),
+        .ScalarDnumber | .ScalarLnumber => fm.value_token(mut t, n, .NumberTkn),
+        .ScalarEncapsed => {
+            fm.put(mut t, n, .OpenQuoteTkn, cc('"'), b"\"")
+            fm.accept_each(mut t, n, .Parts)
+            fm.put(mut t, n, .CloseQuoteTkn, cc('"'), b"\"")
+        },
+        .ScalarEncapsedStringPart => fm.value_token(mut t, n, .EncapsedStrTkn),
+        .ScalarEncapsedStringVar => {
+            fm.put(mut t, n, .DollarOpenCurlyBracketTkn, T_DOLLAR_OPEN_CURLY_BRACES, b"${")
+            fm.accept(mut t, n, .Name)
+            t.unset(n, .OpenSquareBracketTkn)
+            t.unset(n, .CloseSquareBracketTkn)
+            if t.has(n, .Dim) {
+                fm.put(mut t, n, .OpenSquareBracketTkn, cc('['), b"[")
+                fm.accept(mut t, n, .Dim)
+                fm.put(mut t, n, .CloseSquareBracketTkn, cc(']'), b"]")
+            }
+            fm.put(mut t, n, .CloseCurlyBracketTkn, cc('}'), b"}")
+        },
+        .ScalarEncapsedStringBrackets => {
+            fm.prefix(mut t, n, .OpenCurlyBracketTkn, cc('{'), b"{", .Var)
+            fm.put(mut t, n, .CloseCurlyBracketTkn, cc('}'), b"}")
+        },
+        .ScalarHeredoc => fm.scalar_heredoc(mut t, n),
+        .ScalarMagicConstant => fm.value_token(mut t, n, .MagicConstTkn),
+        .ScalarString => fm.value_token(mut t, n, .StringTkn),
+        .Name => fm.name_parts(mut t, n),
+        .NameFullyQualified => {
+            fm.put(mut t, n, .NsSeparatorTkn, T_NS_SEPARATOR, b"\\")
+            fm.name_parts(mut t, n)
+        },
+        .NameRelative => {
+            fm.put(mut t, n, .NsTkn, T_NAMESPACE, b"namespace")
+            fm.put(mut t, n, .NsSeparatorTkn, T_NS_SEPARATOR, b"\\")
+            fm.name_parts(mut t, n)
+        },
+        .NamePart => fm.value_token(mut t, n, .StringTkn),
+    }
+}
+
+pub fn Formatter.root(mut fm: Formatter, mut t: Tree, n: u32) {
+    fm.newline(mut t)
+    fm.add_indent(mut t)
+    fm.format_stmts(mut t, n, .Stmts)
+    if !has_items(t, n, .Stmts) {
+        format_open_tag(mut t, n)
+        return
+    }
+    drop_trailing_open_tag(mut t, n)
+}
+
+pub fn Formatter.parameter(mut fm: Formatter, mut t: Tree, n: u32) {
+    fm.accept_each_spaced(mut t, n, .Modifiers)
+    if t.has(n, .Type) {
+        fm.accept(mut t, n, .Type)
+        fm.space(mut t)
+    }
+    fm.optional_amp(mut t, n)
+    if t.has(n, .VariadicTkn) { fm.put(mut t, n, .VariadicTkn, T_ELLIPSIS, b"...") }
+    fm.accept(mut t, n, .Var)
+    fm.optional_init(mut t, n, .DefaultValue)
+    if t.has(n, .Hooks) { fm.format_hooks(mut t, n) }
+}
+
+pub fn Formatter.property_hook(mut fm: Formatter, mut t: Tree, n: u32) {
+    fm.accept_each_spaced(mut t, n, .Modifiers)
+    fm.optional_amp(mut t, n)
+    fm.accept(mut t, n, .Name)
+    if t.has(n, .OpenParenthesisTkn) || has_items(t, n, .Params) { fm.parens(mut t, n, .Params) }
+    t.unset(n, .DoubleArrowTkn)
+    t.unset(n, .SemiColonTkn)
+    if t.has(n, .Expr) {
+        fm.space(mut t)
+        fm.put(mut t, n, .DoubleArrowTkn, T_DOUBLE_ARROW, b"=>")
+        fm.space(mut t)
+        fm.accept(mut t, n, .Expr)
+        fm.semi(mut t, n)
+    } else if t.has(n, .Stmt) {
+        fm.space(mut t)
+        fm.accept(mut t, n, .Stmt)
+    } else {
+        fm.semi(mut t, n)
+    }
+}
+
+pub fn Formatter.argument(mut fm: Formatter, mut t: Tree, n: u32) {
+    if t.has(n, .Name) {
+        fm.accept(mut t, n, .Name)
+        fm.put(mut t, n, .ColonTkn, cc(':'), b":")
+        fm.space(mut t)
+    }
+    if t.has(n, .VariadicTkn) { fm.put(mut t, n, .VariadicTkn, T_ELLIPSIS, b"...") }
+    if t.has(n, .PlaceholderTkn) { fm.put(mut t, n, .PlaceholderTkn, cc('?'), b"?") }
+    fm.optional_amp(mut t, n)
+    fm.accept(mut t, n, .Expr)
+}
+
+pub fn Formatter.stmt_catch(mut fm: Formatter, mut t: Tree, n: u32) {
+    fm.put(mut t, n, .CatchTkn, T_CATCH, b"catch")
+    fm.space(mut t)
+    fm.put(mut t, n, .OpenParenthesisTkn, cc('('), b"(")
+    let xs = t.children(n, .Types) ?? []
+    let seps: Vec<u32> = []
+    for i in 0..xs.len() {
+        fm.visit(mut t, xs[i])
+        if i + 1 != xs.len() {
+            fm.space(mut t)
+            seps.push(fm.tk(mut t, cc('|'), b"|"))
+            fm.space(mut t)
+        }
+    }
+    t.set_toks(n, .SeparatorTkns, move seps)
+    fm.space(mut t)
+    fm.accept(mut t, n, .Var)
+    fm.put(mut t, n, .CloseParenthesisTkn, cc(')'), b")")
+    fm.space(mut t)
+    fm.braced_block(mut t, n, .Stmts)
+}
+
+pub fn Formatter.implements(mut fm: Formatter, mut t: Tree, n: u32) {
+    if t.has(n, .Implements) {
+        fm.put(mut t, n, .ImplementsTkn, T_IMPLEMENTS, b"implements")
+        fm.space(mut t)
+        fm.list_seps(mut t, n, .Implements, b",", .ImplementsSeparatorTkns)
+        fm.space(mut t)
+    }
+}
+
+pub fn Formatter.stmt_class(mut fm: Formatter, mut t: Tree, n: u32) {
+    fm.accept_each_spaced(mut t, n, .Modifiers)
+    fm.put(mut t, n, .ClassTkn, T_CLASS, b"class")
+    if t.has(n, .Name) {
+        fm.space(mut t)
+        fm.accept(mut t, n, .Name)
+    }
+    t.unset(n, .OpenParenthesisTkn)
+    t.unset(n, .CloseParenthesisTkn)
+    if has_items(t, n, .Args) { fm.parens(mut t, n, .Args) }
+    fm.space(mut t)
+    if t.has(n, .Extends) {
+        fm.put(mut t, n, .ExtendsTkn, T_EXTENDS, b"extends")
+        fm.space(mut t)
+        fm.accept(mut t, n, .Extends)
+        fm.space(mut t)
+    }
+    fm.implements(mut t, n)
+    fm.braced_block(mut t, n, .Stmts)
+}
+
+pub fn Formatter.stmt_for(mut fm: Formatter, mut t: Tree, n: u32) {
+    t.unset(n, .ColonTkn)
+    t.unset(n, .EndForTkn)
+    t.unset(n, .SemiColonTkn)
+    fm.put(mut t, n, .ForTkn, T_FOR, b"for")
+    fm.put(mut t, n, .OpenParenthesisTkn, cc('('), b"(")
+    fm.list_seps(mut t, n, .Init, b",", .InitSeparatorTkns)
+    fm.put(mut t, n, .InitSemiColonTkn, cc(';'), b";")
+    fm.space(mut t)
+    fm.list_seps(mut t, n, .Cond, b",", .CondSeparatorTkns)
+    fm.put(mut t, n, .CondSemiColonTkn, cc(';'), b";")
+    fm.space(mut t)
+    fm.list_seps(mut t, n, .Loop, b",", .LoopSeparatorTkns)
+    fm.put(mut t, n, .CloseParenthesisTkn, cc(')'), b")")
+    fm.space(mut t)
+    fm.accept(mut t, n, .Stmt)
+}
+
+pub fn Formatter.stmt_foreach(mut fm: Formatter, mut t: Tree, n: u32) {
+    t.unset(n, .ColonTkn)
+    t.unset(n, .EndForeachTkn)
+    t.unset(n, .SemiColonTkn)
+    fm.put(mut t, n, .ForeachTkn, T_FOREACH, b"foreach")
+    fm.put(mut t, n, .OpenParenthesisTkn, cc('('), b"(")
+    fm.accept(mut t, n, .Expr)
+    fm.space(mut t)
+    fm.put(mut t, n, .AsTkn, T_AS, b"as")
+    if t.has(n, .Key) {
+        fm.space(mut t)
+        fm.accept(mut t, n, .Key)
+        fm.space(mut t)
+        fm.put(mut t, n, .DoubleArrowTkn, T_DOUBLE_ARROW, b"=>")
+    }
+    fm.space(mut t)
+    fm.optional_amp(mut t, n)
+    fm.accept(mut t, n, .Var)
+    fm.put(mut t, n, .CloseParenthesisTkn, cc(')'), b")")
+    fm.space(mut t)
+    fm.accept(mut t, n, .Stmt)
+}
+
+pub fn Formatter.stmt_if(mut fm: Formatter, mut t: Tree, n: u32) {
+    t.unset(n, .ColonTkn)
+    t.unset(n, .EndIfTkn)
+    t.unset(n, .SemiColonTkn)
+    // an else would bind into a body that ends with an if without one
+    let elifs = t.children(n, .ElseIf) ?? []
+    let has_else = t.has(n, .Else)
+    if elifs.len() > 0 || has_else { brace_open_if(mut t, n) }
+    for i in 0..elifs.len() {
+        let e = elifs[i]
+        if t.kind(e) == .StmtElseIf && (i + 1 < elifs.len() || has_else) { brace_open_if(mut t, e) }
+    }
+    fm.put(mut t, n, .IfTkn, T_IF, b"if")
+    fm.space(mut t)
+    fm.paren_expr(mut t, n, .Cond)
+    fm.space(mut t)
+    fm.accept(mut t, n, .Stmt)
+    if elifs.len() > 0 {
+        fm.space(mut t)
+        let _ = fm.format_list(mut t, n, .ElseIf, b" ")
+    }
+    if has_else {
+        fm.space(mut t)
+        fm.accept(mut t, n, .Else)
+    }
+}
+
+pub fn Formatter.stmt_inline_html(mut fm: Formatter, mut t: Tree, n: u32) {
+    // in HTML, layout whitespace would be output and needs no open tag
+    let ff = std.mem.take(mut fm.ff)
+    if fm.state == .Html { ff = [] }
+    let tok = value_of(t, T_INLINE_HTML, n, .Value)
+    let r = with_ff(mut t, tok, ff)
+    let k = t.add_token(r)
+    t.set_tok(n, .InlineHtmlTkn, k)
+    fm.state = .Html
+}
+
+pub fn Formatter.trait_method(mut fm: Formatter, mut t: Tree, n: u32) {
+    if t.has(n, .Trait) {
+        fm.accept(mut t, n, .Trait)
+        fm.put(mut t, n, .DoubleColonTkn, T_PAAMAYIM_NEKUDOTAYIM, b"::")
+    }
+    fm.accept(mut t, n, .Method)
+}
+
+pub fn Formatter.use_head(mut fm: Formatter, mut t: Tree, n: u32) {
+    fm.put(mut t, n, .UseTkn, T_USE, b"use")
+    fm.space(mut t)
+    if t.has(n, .Type) {
+        fm.accept(mut t, n, .Type)
+        fm.space(mut t)
+    }
+}
+
+pub fn Formatter.static_prefix(mut fm: Formatter, mut t: Tree, n: u32) {
+    if t.has(n, .StaticTkn) {
+        fm.put(mut t, n, .StaticTkn, T_STATIC, b"static")
+        fm.space(mut t)
+    }
+}
+
+pub fn Formatter.expr_closure(mut fm: Formatter, mut t: Tree, n: u32) {
+    fm.static_prefix(mut t, n)
+    fm.put(mut t, n, .FunctionTkn, T_FN, b"function")
+    fm.optional_amp(mut t, n)
+    fm.parens(mut t, n, .Params)
+    t.unset(n, .UseTkn)
+    t.unset(n, .UseOpenParenthesisTkn)
+    t.unset(n, .UseCloseParenthesisTkn)
+    t.unset(n, .UseSeparatorTkns)
+    if has_items(t, n, .Uses) {
+        fm.space(mut t)
+        fm.put(mut t, n, .UseTkn, T_USE, b"use")
+        fm.put(mut t, n, .UseOpenParenthesisTkn, cc('('), b"(")
+        fm.list_seps(mut t, n, .Uses, b",", .UseSeparatorTkns)
+        fm.put(mut t, n, .UseCloseParenthesisTkn, cc(')'), b")")
+    }
+    t.unset(n, .ColonTkn)
+    fm.return_type(mut t, n)
+    fm.space(mut t)
+    fm.braced_block(mut t, n, .Stmts)
+}
+
+pub fn Formatter.method_call(mut fm: Formatter, mut t: Tree, n: u32, id: i32, s: [u8]) {
+    fm.accept(mut t, n, .Var)
+    fm.put(mut t, n, .ObjectOperatorTkn, id, s)
+    fm.member_braces(mut t, n, .Method)
+    fm.accept(mut t, n, .Method)
+    fm.parens(mut t, n, .Args)
+}
+
+pub fn Formatter.property_fetch(mut fm: Formatter, mut t: Tree, n: u32, id: i32, s: [u8]) {
+    fm.accept(mut t, n, .Var)
+    fm.put(mut t, n, .ObjectOperatorTkn, id, s)
+    fm.member_braces(mut t, n, .Prop)
+    fm.accept(mut t, n, .Prop)
+}
+
+/// Keeps the label a heredoc was written with, and whether it is a nowdoc,
+/// whose body is not interpolated; a label the body holds at the start of
+/// a line would end it there.
+pub fn Formatter.scalar_heredoc(mut fm: Formatter, mut t: Tree, n: u32) {
+    let l = heredoc_label(t, n)
+    let label = free_label(t, n, l.text)
+    let open: Vec<u8> = b"<<<"
+    if l.nowdoc { open.push('\'') }
+    for c in label { open.push(c) }
+    if l.nowdoc { open.push('\'') }
+    open.push('\n')
+    let ot = t.text_token(T_START_HEREDOC, open)
+    let k = fm.new_token(mut t, ot)
+    t.set_tok(n, .OpenHeredocTkn, k)
+    fm.accept_each(mut t, n, .Parts)
+    let ct = t.text_token(T_END_HEREDOC, label)
+    let k2 = fm.new_token(mut t, ct)
+    t.set_tok(n, .CloseHeredocTkn, k2)
+    fm.heredoc_closed = true
+}
