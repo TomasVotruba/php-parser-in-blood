@@ -12,7 +12,7 @@ pub fn Tree.push_field(t: Tree, n: u32, f: Field, mut out: Vec<u32>) {
     if x.kind == .Child {
         out.push(x.a)
     } else if x.kind == .Children {
-        for c in t.lists[x.a.to_u64()] { out.push(c) }
+        for i in x.a.to_u64()..x.b.to_u64() { out.push(t.items[i]) }
     }
 }
 
