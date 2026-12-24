@@ -52,32 +52,30 @@ priv fn collect_php(dir: str, mut files: Vec<str>) needs { std.sys.Fs } {
     }
 }
 
-/// `bench <dir> [runs]`: parse every .php file under `dir` as PHP 8.3 on all cores and report the average wall-clock time.
-/// Files are read before the clock starts.
+/// `bench <dir> [runs]`: read and parse every .php file under `dir` as PHP 8.3 on all cores and report the average wall-clock time.
 priv fn bench(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     let files: Vec<str> = []
     collect_php(args[1], mut files)
     let runs: u64 = 1
     if args.len() > 2 { runs = std.num.parse_u64(args[2]) ?? 1 }
-    let sources: Vec<Vec<u8>> = []
-    for f in files {
-        let src = try { std.sys.Fs.read(f)? } catch { std.sys.IoError { .. } => continue }
-        sources.push(move src)
-    }
     let version = Version.new(8, 3)
     let total: u64 = 0
-    let nodes: u64 = 0
+    let parsed: u64 = 0
     for _ in 0..runs {
         let start = std.perf.now_ns()
-        let counts = std.tasks.par_map_dynamic(sources.view_of(), 8) { s => parse(s.clone(), version).tree.nodes.len() }
-        for c in counts { nodes += c }
+        let counts: Vec<u64> = std.tasks.par_map_dynamic(files.view_of(), 8) { f =>
+            let src = try { std.sys.Fs.read(f)? } catch { std.sys.IoError { .. } => return 0u64 }
+            if parse(move src, version).tree.nodes.len() > 0 { 1u64 } else { 0u64 }
+        }
+        parsed = 0
+        for c in counts { parsed += c }
         total += std.perf.now_ns() - start
     }
     let ms = total / runs / 1_000_000
     let out = std.bytes.Bytes.new()
-    out.push_str("parsed ${sources.len()} files in $ms ms\n")
+    out.push_str("parsed $parsed files in $ms ms\n")
     try { std.sys.Stdio.write_out(out)? } catch { std.sys.IoError { .. } => return 1 }
-    if nodes == 0 { return 1 }
+    if parsed == 0 { return 1 }
     0
 }
 

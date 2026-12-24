@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Parse every .php file of a corpus with php-parser-in-blood, php-parser-in-rust and
 # php-parser-in-go, and print a markdown table of average wall-clock and peak memory:
-#   bench/compare.sh <dir> [runs]
+#   bench/compare.sh <dir> [runs] [pgo-train-dir]
+# The Blood binary is built with thin LTO and PGO, see tools/build-release.sh.
 set -euo pipefail
 
 dir=$1
@@ -10,7 +11,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 bin="$root/target/bench"
 mkdir -p "$bin"
 
-(cd "$root" && blood build php_parser.main -o "$bin/blood" >/dev/null)
+"$root/tools/build-release.sh" "$bin/blood" ${3:+"$3"}
 
 if [ ! -f "$bin/php-parser-in-rust/Cargo.toml" ]; then
     rm -rf "$bin/php-parser-in-rust"

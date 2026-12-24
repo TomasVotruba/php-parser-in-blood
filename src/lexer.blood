@@ -148,132 +148,130 @@ priv fn fits_int(data: [u8], from: u64, to: u64, base: u64) -> bool {
 @inline
 priv fn kw(data: [u8], s: u64, e: u64, lit: str) -> bool { std.bytes.eq_ignore_ascii_case(data, s, e, lit) }
 
-/// Keyword token of `data[s..e]`, or 0.
+/// Keyword token of `data[s..e]`, or 0. Compares the name packed into two words,
+/// each byte ORed with 0x20: that lowercases letters and maps no other name byte onto a keyword byte.
 priv fn keyword(data: [u8], s: u64, e: u64) -> i32 {
     let n = e - s
-    let c = data[s] | 32
+    if n < 2 || n > 15 { return 0 }
+    let lo: u64 = 0
+    let hi: u64 = 0
+    for j in 0..n {
+        let c = (data[s + j] | 32).to_u64()
+        if j < 8 { lo = lo | (c << (8 * j)) } else { hi = hi | (c << (8 * (j - 8))) }
+    }
     if n == 2 {
-        if kw(data, s, e, "as") { return T_AS }
-        if kw(data, s, e, "do") { return T_DO }
-        if kw(data, s, e, "fn") { return T_FN }
-        if kw(data, s, e, "if") { return T_IF }
-        if kw(data, s, e, "or") { return T_LOGICAL_OR }
+        if lo == 29537u64 { return T_AS } // as
+        if lo == 28516u64 { return T_DO } // do
+        if lo == 28262u64 { return T_FN } // fn
+        if lo == 26217u64 { return T_IF } // if
+        if lo == 29295u64 { return T_LOGICAL_OR } // or
         return 0
     }
     if n == 3 {
-        if kw(data, s, e, "and") { return T_LOGICAL_AND }
-        if kw(data, s, e, "die") { return T_EXIT }
-        if kw(data, s, e, "for") { return T_FOR }
-        if kw(data, s, e, "new") { return T_NEW }
-        if kw(data, s, e, "try") { return T_TRY }
-        if kw(data, s, e, "use") { return T_USE }
-        if kw(data, s, e, "var") { return T_VAR }
-        if kw(data, s, e, "xor") { return T_LOGICAL_XOR }
+        if lo == 6581857u64 { return T_LOGICAL_AND } // and
+        if lo == 6646116u64 { return T_EXIT } // die
+        if lo == 7499622u64 { return T_FOR } // for
+        if lo == 7824750u64 { return T_NEW } // new
+        if lo == 7959156u64 { return T_TRY } // try
+        if lo == 6648693u64 { return T_USE } // use
+        if lo == 7496054u64 { return T_VAR } // var
+        if lo == 7499640u64 { return T_LOGICAL_XOR } // xor
         return 0
     }
     if n == 4 {
-        if kw(data, s, e, "case") { return T_CASE }
-        if kw(data, s, e, "echo") { return T_ECHO }
-        if kw(data, s, e, "else") { return T_ELSE }
-        if kw(data, s, e, "eval") { return T_EVAL }
-        if kw(data, s, e, "exit") { return T_EXIT }
-        if kw(data, s, e, "goto") { return T_GOTO }
-        if kw(data, s, e, "list") { return T_LIST }
+        if lo == 1702060387u64 { return T_CASE } // case
+        if lo == 1869112165u64 { return T_ECHO } // echo
+        if lo == 1702063205u64 { return T_ELSE } // else
+        if lo == 1818326629u64 { return T_EVAL } // eval
+        if lo == 1953069157u64 { return T_EXIT } // exit
+        if lo == 1869901671u64 { return T_GOTO } // goto
+        if lo == 1953720684u64 { return T_LIST } // list
         return 0
     }
     if n == 5 {
-        if c == 'a' {
-            if kw(data, s, e, "array") { return T_ARRAY }
-            return 0
-        }
-        if c == 'b' {
-            if kw(data, s, e, "break") { return T_BREAK }
-            return 0
-        }
-        if c == 'c' {
-            if kw(data, s, e, "catch") { return T_CATCH }
-            if kw(data, s, e, "class") { return T_CLASS }
-            if kw(data, s, e, "clone") { return T_CLONE }
-            if kw(data, s, e, "const") { return T_CONST }
-            return 0
-        }
-        if kw(data, s, e, "empty") { return T_EMPTY }
-        if kw(data, s, e, "endif") { return T_ENDIF }
-        if kw(data, s, e, "final") { return T_FINAL }
-        if kw(data, s, e, "isset") { return T_ISSET }
-        if kw(data, s, e, "match") { return T_MATCH }
-        if kw(data, s, e, "print") { return T_PRINT }
-        if kw(data, s, e, "throw") { return T_THROW }
-        if kw(data, s, e, "trait") { return T_TRAIT }
-        if kw(data, s, e, "unset") { return T_UNSET }
-        if kw(data, s, e, "while") { return T_WHILE }
-        if kw(data, s, e, "yield") { return T_YIELD }
+        if lo == 521325933153u64 { return T_ARRAY } // array
+        if lo == 461195539042u64 { return T_BREAK } // break
+        if lo == 448345170275u64 { return T_CATCH } // catch
+        if lo == 495857003619u64 { return T_CLASS } // class
+        if lo == 435644492899u64 { return T_CLONE } // clone
+        if lo == 500152823651u64 { return T_CONST } // const
+        if lo == 521644567909u64 { return T_EMPTY } // empty
+        if lo == 439854853733u64 { return T_ENDIF } // endif
+        if lo == 465491093862u64 { return T_FINAL } // final
+        if lo == 499918271337u64 { return T_ISSET } // isset
+        if lo == 448345170285u64 { return T_MATCH } // match
+        if lo == 500068610672u64 { return T_PRINT } // print
+        if lo == 512970877044u64 { return T_THROW } // throw
+        if lo == 499984200308u64 { return T_TRAIT } // trait
+        if lo == 499918270069u64 { return T_UNSET } // unset
+        if lo == 435610544247u64 { return T_WHILE } // while
+        if lo == 431315315065u64 { return T_YIELD } // yield
         return 0
     }
     if n == 6 {
-        if kw(data, s, e, "elseif") { return T_ELSEIF }
-        if kw(data, s, e, "endfor") { return T_ENDFOR }
-        if kw(data, s, e, "global") { return T_GLOBAL }
-        if kw(data, s, e, "public") { return T_PUBLIC }
-        if kw(data, s, e, "return") { return T_RETURN }
-        if kw(data, s, e, "static") { return T_STATIC }
-        if kw(data, s, e, "switch") { return T_SWITCH }
+        if lo == 112602859662437u64 { return T_ELSEIF } // elseif
+        if lo == 125822784794213u64 { return T_ENDFOR } // endfor
+        if lo == 119165519096935u64 { return T_GLOBAL } // global
+        if lo == 109304441107824u64 { return T_PUBLIC } // public
+        if lo == 121437875889522u64 { return T_RETURN } // return
+        if lo == 109304575259763u64 { return T_STATIC } // static
+        if lo == 114776364119923u64 { return T_SWITCH } // switch
         return 0
     }
     if n == 7 {
-        if kw(data, s, e, "default") { return T_DEFAULT }
-        if kw(data, s, e, "declare") { return T_DECLARE }
-        if kw(data, s, e, "extends") { return T_EXTENDS }
-        if kw(data, s, e, "finally") { return T_FINALLY }
-        if kw(data, s, e, "foreach") { return T_FOREACH }
-        if kw(data, s, e, "include") { return T_INCLUDE }
-        if kw(data, s, e, "private") { return T_PRIVATE }
-        if kw(data, s, e, "require") { return T_REQUIRE }
-        if kw(data, s, e, "__dir__") { return T_DIR }
+        if lo == 32770348699510116u64 { return T_DEFAULT } // default
+        if lo == 28554735403623780u64 { return T_DECLARE } // declare
+        if lo == 32480047633037413u64 { return T_EXTENDS } // extends
+        if lo == 34177684928883046u64 { return T_FINALLY } // finally
+        if lo == 29382667542884198u64 { return T_FOREACH } // foreach
+        if lo == 28539428140183145u64 { return T_INCLUDE } // include
+        if lo == 28556934595048048u64 { return T_PRIVATE } // private
+        if lo == 28554769915274610u64 { return T_REQUIRE } // require
+        if lo == 35887451413446527u64 { return T_DIR } // __dir__
         return 0
     }
     if n == 8 {
-        if kw(data, s, e, "abstract") { return T_ABSTRACT }
-        if kw(data, s, e, "callable") { return T_CALLABLE }
-        if kw(data, s, e, "continue") { return T_CONTINUE }
-        if kw(data, s, e, "endwhile") { return T_ENDWHILE }
-        if kw(data, s, e, "function") { return T_FUNCTION }
-        if kw(data, s, e, "readonly") { return T_READONLY }
-        if kw(data, s, e, "__file__") { return T_FILE }
-        if kw(data, s, e, "__line__") { return T_LINE }
+        if lo == 8386654075301880417u64 { return T_ABSTRACT } // abstract
+        if lo == 7308324465885864291u64 { return T_CALLABLE } // callable
+        if lo == 7310870969309884259u64 { return T_CONTINUE } // continue
+        if lo == 7308332192716058213u64 { return T_ENDWHILE } // endwhile
+        if lo == 7957695015192261990u64 { return T_FUNCTION } // function
+        if lo == 8749489600778560882u64 { return T_READONLY } // readonly
+        if lo == 9187173281158299519u64 { return T_FILE } // __file__
+        if lo == 9187173289748627327u64 { return T_LINE } // __line__
         return 0
     }
     if n == 9 {
-        if kw(data, s, e, "cfunction") { return T_FUNCTION }
-        if kw(data, s, e, "endswitch") { return T_ENDSWITCH }
-        if kw(data, s, e, "insteadof") { return T_INSTEADOF }
-        if kw(data, s, e, "interface") { return T_INTERFACE }
-        if kw(data, s, e, "namespace") { return T_NAMESPACE }
-        if kw(data, s, e, "protected") { return T_PROTECTED }
-        if kw(data, s, e, "__class__") { return T_CLASS_C }
-        if kw(data, s, e, "__trait__") { return T_TRAIT_C }
+        if lo == 8028075781168391779u64 && hi == 110u64 { return T_FUNCTION } // cfunction
+        if lo == 7166468868811288165u64 && hi == 104u64 { return T_ENDSWITCH } // endswitch
+        if lo == 8026647524254379625u64 && hi == 102u64 { return T_INSTEADOF } // insteadof
+        if lo == 7161117524010233449u64 && hi == 101u64 { return T_INTERFACE } // interface
+        if lo == 7161128523421016430u64 && hi == 101u64 { return T_NAMESPACE } // namespace
+        if lo == 7310577382525465200u64 && hi == 100u64 { return T_PROTECTED } // protected
+        if lo == 9183810927406055295u64 && hi == 127u64 { return T_CLASS_C } // __class__
+        if lo == 9184081407368265599u64 && hi == 127u64 { return T_TRAIT_C } // __trait__
         return 0
     }
     if n == 10 {
-        if kw(data, s, e, "enddeclare") { return T_ENDDECLARE }
-        if kw(data, s, e, "endforeach") { return T_ENDFOREACH }
-        if kw(data, s, e, "implements") { return T_IMPLEMENTS }
-        if kw(data, s, e, "instanceof") { return T_INSTANCEOF }
-        if kw(data, s, e, "__method__") { return T_METHOD_C }
+        if lo == 7020095206290910821u64 && hi == 25970u64 { return T_ENDDECLARE } // enddeclare
+        if lo == 7018141417111580261u64 && hi == 26723u64 { return T_ENDFOREACH } // endforeach
+        if lo == 7954884599198281065u64 && hi == 29556u64 { return T_IMPLEMENTS } // implements
+        if lo == 7305804385369681513u64 && hi == 26223u64 { return T_INSTANCEOF } // instanceof
+        if lo == 7237117975334846335u64 && hi == 32639u64 { return T_METHOD_C } // __method__
         return 0
     }
     if n == 12 {
-        if kw(data, s, e, "include_once") { return T_INCLUDE_ONCE }
-        if kw(data, s, e, "require_once") { return T_REQUIRE_ONCE }
-        if kw(data, s, e, "__function__") { return T_FUNC_C }
+        if lo == 9179853870957031017u64 && hi == 1701015151u64 { return T_INCLUDE_ONCE } // include_once
+        if lo == 9179869212732122482u64 && hi == 1701015151u64 { return T_REQUIRE_ONCE } // require_once
+        if lo == 7598807797348073343u64 && hi == 2139057775u64 { return T_FUNC_C } // __function__
         return 0
     }
     if n == 13 {
-        if kw(data, s, e, "__namespace__") { return T_NS_C }
+        if lo == 8102931675030126463u64 && hi == 547598197601u64 { return T_NS_C } // __namespace__
         return 0
     }
     if n == 15 {
-        if kw(data, s, e, "__halt_compiler") { return T_HALT_COMPILER }
+        if lo == 7169577140636647295u64 && hi == 32199663644863855u64 { return T_HALT_COMPILER } // __halt_compiler
         return 0
     }
     0
@@ -352,7 +350,7 @@ pub fn Lexer.lex(mut l: Lexer, mut t: Tree) -> u32 {
     if n > 0 {
         tok.has_ff = true
         tok.ff_start = t.ff.len().to_u32()
-        for s in l.skipped { t.ff.push(s) }
+        for i in 0..n { t.ff.push(l.skipped[i]) }
         tok.ff_end = t.ff.len().to_u32()
         l.skipped.clear()
     }
@@ -431,6 +429,12 @@ priv fn Lexer.get_line(l: Lexer, position: i64) -> i32 {
 }
 
 priv fn Lexer.position(l: Lexer) -> Pos {
+    // no line break recorded past the start: both ends are on the last line
+    let count = l.lines.len()
+    if l.te > l.ts && (count == 0 || l.lines[count - 1] <= l.ts) {
+        let line = count.to_i32() + 1
+        return Pos { start_line: line, end_line: line, start_pos: l.ts.to_i32(), end_pos: l.te.to_i32() }
+    }
     Pos {
         start_line: l.get_line(l.ts.to_i64()),
         end_line: l.get_line(l.te.to_i64() - 1),
@@ -554,9 +558,19 @@ priv fn Lexer.fret(mut l: Lexer) {
 priv fn Lexer.scan_whitespace(mut l: Lexer, data: [u8], from: u64) -> u64 {
     let i = from
     let n = data.len()
-    while i < n && is_ws_line(data[i]) {
-        if is_newline(data[i]) { l.nl(data, i) }
-        i += 1
+    while i < n {
+        let c = data[i]
+        if c == ' ' || c == '\t' {
+            i += 1
+        } else if c == '\n' {
+            l.append_line(i + 1)
+            i += 1
+        } else if is_ws_line(c) {
+            if c == '\r' { l.nl(data, i) }
+            i += 1
+        } else {
+            return i
+        }
     }
     i
 }

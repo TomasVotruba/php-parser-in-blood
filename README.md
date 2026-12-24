@@ -10,13 +10,24 @@ Parsing the full Laravel framework (`src/` + Composer `vendor/`, 17944 files) on
 
 | Parser | Avg | Peak mem |
 |:-------|----:|---------:|
-| php-parser-in-blood | 593 ms | 260 MB |
-| [php-parser-in-rust](https://github.com/rectorphp/php-parser-in-rust) | 421 ms | 91 MB |
-| [php-parser-in-go](https://github.com/rectorphp/php-parser-in-go) | 2584 ms | 4461 MB |
+| php-parser-in-blood | 266 ms | 110 MB |
+| [php-parser-in-rust](https://github.com/rectorphp/php-parser-in-rust) | 269 ms | 82 MB |
+| [php-parser-in-go](https://github.com/rectorphp/php-parser-in-go) | 1663 ms | 4461 MB |
 
-- The Blood benchmark reads all files before it starts the clock, so its time is parse only and its memory holds every source. The Rust and Go ones read the files while timing.
-- On 24 cores, on `kimai/vendor` (14910 files), Blood and Rust are even at about 95 ms.
+- All three benchmarks read the files while timing.
+- CI runners vary a lot: two runs of the same commit gave Blood 308 and 266 ms and Rust 316 and 269 ms.
+- The Blood binary is built with thin LTO and PGO trained on `tests/fixtures/php8` (`tools/build-release.sh`). The Rust one is a plain `cargo build --release`.
 - The Go benchmark runs with the GC disabled, which explains most of its memory.
+
+Blood scales better with cores. On a laptop (Ryzen AI 9 HX 370, `kimai/vendor`, 14910 files, best of 3):
+
+| Threads | Blood | Rust |
+|--:|--:|--:|
+| 1 | 840 ms | 977 ms |
+| 4 | 242 ms | 270 ms |
+| 8 | 117 ms | 149 ms |
+| 12 | 101 ms | 133 ms |
+| 24 | 92 ms | 115 ms |
 
 CI reruns this on the Laravel framework (`src/` + Composer `vendor/`) on every push and every 12 hours, see the **Summary** of the Benchmark workflow. Run it locally on any corpus:
 
@@ -30,6 +41,7 @@ What keeps it fast:
 - token values are offsets into the source
 - byte classes are compile-time lookup tables
 - files are parsed in parallel with `std.tasks.par_map_dynamic`
+- release builds use thin LTO and PGO, which take about a third off the time of a plain `blood build`
 
 ## What is ported
 
@@ -50,6 +62,12 @@ blood build php_parser.main -o php_parser
 php_parser file.php                            # dump the tree, as PHP 8.4
 php_parser dump 8.3 out/ a.php b.php           # write out/<file>.dump and .meta, like the Go oracle
 php_parser bench ./laravel                     # parse every .php file and report the time
+```
+
+For the fastest binary, build with thin LTO and PGO (needs the `llvm-profdata` of your Clang):
+
+```bash
+tools/build-release.sh php_parser [train-dir]
 ```
 
 ## Same output as Go
