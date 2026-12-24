@@ -1,0 +1,1491 @@
+// Port of the goyacc driver and the php7 grammar actions. It reproduces the Go
+// parser exactly, error recovery included, and runs when the hand-written
+// parser meets a syntax error. Port of php-parser-in-rust `src/php7/lalr.rs`.
+namespace php_parser
+
+priv const P7_FLAG: i32 = -32768
+priv const P7_EOF_CODE: i32 = 1
+priv const P7_ERR_CODE: i32 = 2
+priv const P7_TOKSTART: i32 = 4
+
+/// Semantic value of a stack slot: the Go `yySymType` field in use.
+@derive(Copy)
+pub enum P7V {
+    E
+    T(Option<u32>)
+    N(Option<u32>)
+    L(u32)
+    Sep(P7Sep)
+    Args(P7Args)
+    Br(P7Brackets)
+    Adapt(P7Adapt)
+    Ret(P7Ret)
+    Ref(P7Ref)
+}
+
+priv fn y7_act(i: i32) -> i32 { Y7_ACT[i.to_u64()].to_i32() }
+
+priv fn y7_chk(i: i32) -> i32 { Y7_CHK[i.to_u64()].to_i32() }
+
+priv fn y7_pact(i: i32) -> i32 { Y7_PACT[i.to_u64()].to_i32() }
+
+priv fn y7_def(i: i32) -> i32 { Y7_DEF[i.to_u64()].to_i32() }
+
+priv fn y7_exca(i: u64) -> i32 { Y7_EXCA[i].to_i32() }
+
+priv fn y7_tokname(c: i32) -> str {
+    if c >= 1 && (c - 1).to_u64() < Y7_TOKNAMES.len() {
+        let name = Y7_TOKNAMES[(c - 1).to_u64()]
+        if !name.is_empty() { return name.clone() }
+    }
+    "tok-$c"
+}
+
+/// Index of the exception table entries of `state`.
+priv fn y7_exca_start(state: i32) -> u64 {
+    let i: u64 = 0
+    while !(y7_exca(i) == -1 && y7_exca(i + 1) == state) { i += 2 }
+    i + 2
+}
+
+/// Go `yyErrorMessage` with `yyErrorVerbose`.
+pub fn p7_error_message(state: i32, look: i32) -> str {
+    let res = "syntax error: unexpected ${y7_tokname(look)}"
+    let expected: Vec<i32> = []
+    let base = y7_pact(state)
+    let tok = P7_TOKSTART
+    while (tok - 1).to_u64() < Y7_TOKNAMES.len() {
+        let n = base + tok
+        if n >= 0 && n < Y7_LAST && y7_chk(y7_act(n)) == tok {
+            if expected.len() == 4 { return res }
+            expected.push(tok)
+        }
+        tok += 1
+    }
+    if y7_def(state) == -2 {
+        let i = y7_exca_start(state)
+        while y7_exca(i) >= 0 {
+            let t = y7_exca(i)
+            if t >= P7_TOKSTART && y7_exca(i + 1) != 0 {
+                if expected.len() == 4 { return res }
+                expected.push(t)
+            }
+            i += 2
+        }
+        if y7_exca(i + 1) != 0 { return res }
+    }
+    for i in 0..expected.len() {
+        res.push(if i == 0 { ", expecting " } else { " or " })
+        res.push(y7_tokname(expected[i]))
+    }
+    res
+}
+
+/// Go `yylex1`: lexer token id to the internal yacc token number.
+pub fn p7_internal_token(c: i32) -> i32 {
+    let token: i32 = 0
+    if c <= 0 {
+        token = Y7_TOK1[0].to_i32()
+    } else if c.to_u64() < Y7_TOK1.len() {
+        token = Y7_TOK1[c.to_u64()].to_i32()
+    } else if c >= Y7_PRIVATE && (c - Y7_PRIVATE).to_u64() < Y7_TOK2.len() {
+        token = Y7_TOK2[(c - Y7_PRIVATE).to_u64()].to_i32()
+    }
+    if token == 0 { Y7_TOK2[1].to_i32() } else { token }
+}
+
+priv struct P7Lalr {
+    t: Tree
+    lexer: Lexer
+    errors: Vec<ParseError> = []
+    root: Option<u32> = .None
+    /// Position of the Go `currentToken`, the last token lexed.
+    current: Option<Pos> = .None
+    look: Option<u32> = .None
+    vals: Vec<P7V> = []
+    /// First right-hand side value of the rule being reduced.
+    base: u64 = 0
+}
+
+/// Parse `src` with the table-driven parser.
+pub fn php7_lalr_parse(move src: Vec<u8>, version: Version) -> ParseResult {
+    let t = Tree.new(move src)
+    let lexer = Lexer.legacy(t, version)
+    let l = P7Lalr { t, lexer }
+    l.run()
+    l.t.p7_finish()
+    let tree = std.mem.replace(mut l.t, Tree.new([]))
+    ParseResult { tree, root: l.root, errors: std.mem.take(mut l.errors) }
+}
+
+priv fn P7Lalr.lex(mut l: P7Lalr) -> i32 {
+    let tok = l.lexer.lex(mut l.t)
+    if l.lexer.errors.len() > 0 {
+        for e in move std.mem.take(mut l.lexer.errors) { l.errors.push(move e) }
+    }
+    l.current = l.t.tpos(tok)
+    l.look = .Some(tok)
+    p7_internal_token(l.t.tok_id(tok))
+}
+
+priv fn P7Lalr.run(mut l: P7Lalr) {
+    let states: Vec<i32> = Vec.with_capacity(64)
+    l.vals = Vec.with_capacity(64)
+    let state: i32 = 0
+    let val: P7V = .E
+    let tok: i32 = -1
+    let errflag: i32 = 0
+    let push = true
+    loop {
+        // yystack
+        if push {
+            states.push(state)
+            l.vals.push(val)
+            val = .E
+        }
+        push = true
+        // yynewstate
+        let n = y7_pact(state)
+        if n > P7_FLAG {
+            if tok < 0 { tok = l.lex() }
+            n += tok
+            if n >= 0 && n < Y7_LAST {
+                let s = y7_act(n)
+                if y7_chk(s) == tok {
+                    val = .T(l.look)
+                    l.look = .None
+                    tok = -1
+                    state = s
+                    if errflag > 0 { errflag -= 1 }
+                    continue
+                }
+            }
+        }
+        // yydefault
+        let rule = y7_def(state)
+        if rule == -2 {
+            if tok < 0 { tok = l.lex() }
+            let i = y7_exca_start(state)
+            loop {
+                let x = y7_exca(i)
+                if x < 0 || x == tok { break }
+                i += 2
+            }
+            rule = y7_exca(i + 1)
+            if rule < 0 { return }
+        }
+        if rule == 0 {
+            if errflag == 3 {
+                if tok == P7_EOF_CODE { return }
+                l.look = .None
+                tok = -1
+                push = false
+                continue
+            }
+            if errflag == 0 {
+                let msg = p7_error_message(state, tok)
+                let cur = l.current
+                l.errors.push(ParseError { msg, has_pos: cur.is_some(), pos: cur ?? Pos {} })
+            }
+            errflag = 3
+            let recovered = false
+            while states.len() > 0 {
+                let top = states[states.len() - 1]
+                let m = y7_pact(top) + P7_ERR_CODE
+                if m >= 0 && m < Y7_LAST {
+                    let s = y7_act(m)
+                    if y7_chk(s) == P7_ERR_CODE {
+                        state = s
+                        recovered = true
+                        break
+                    }
+                }
+                states.truncate(states.len() - 1)
+                l.vals.truncate(l.vals.len() - 1)
+            }
+            if recovered {
+                val = .E
+                continue
+            }
+            return
+        }
+        // reduce by production `rule`
+        let len = Y7_R2[rule.to_u64()].to_u64()
+        let base = l.vals.len() - len
+        l.base = base
+        val = l.act(rule)
+        l.vals.truncate(base)
+        states.truncate(base)
+        let lhs = Y7_R1[rule.to_u64()].to_i32()
+        let g = Y7_PGO[lhs.to_u64()].to_i32()
+        let j = g + states[base - 1] + 1
+        if j >= Y7_LAST {
+            state = y7_act(g)
+        } else {
+            let s = y7_act(j)
+            state = if y7_chk(s) != -lhs { y7_act(g) } else { s }
+        }
+    }
+}
+
+// ---- right-hand side values, 1-based like `$1` ----
+
+priv fn P7Lalr.v(l: P7Lalr, i: u64) -> P7V { l.vals[l.base + i - 1] }
+
+priv fn P7Lalr.tk(l: P7Lalr, i: u64) -> u32 {
+    match l.v(i) {
+        .T(x) => x ?? 0,
+        _ => 0,
+    }
+}
+
+priv fn P7Lalr.ot(l: P7Lalr, i: u64) -> Option<u32> {
+    match l.v(i) {
+        .T(x) => x,
+        _ => .None,
+    }
+}
+
+priv fn P7Lalr.n(l: P7Lalr, i: u64) -> Option<u32> {
+    match l.v(i) {
+        .N(x) => x,
+        _ => .None,
+    }
+}
+
+/// A node value that Go dereferences.
+priv fn P7Lalr.nn(l: P7Lalr, i: u64) -> u32 { l.n(i) ?? 0 }
+
+priv fn P7Lalr.l(l: P7Lalr, i: u64) -> u32 {
+    match l.v(i) {
+        .L(x) => x,
+        _ => P7_NIL,
+    }
+}
+
+priv fn P7Lalr.s(l: P7Lalr, i: u64) -> P7Sep {
+    match l.v(i) {
+        .Sep(x) => x,
+        _ => P7Sep {},
+    }
+}
+
+priv fn P7Lalr.args(l: P7Lalr, i: u64) -> P7Args {
+    match l.v(i) {
+        .Args(x) => x,
+        _ => P7Args {},
+    }
+}
+
+priv fn P7Lalr.ret(l: P7Lalr, i: u64) -> P7Ret {
+    match l.v(i) {
+        .Ret(x) => x,
+        _ => P7Ret {},
+    }
+}
+
+priv fn P7Lalr.mref(l: P7Lalr, i: u64) -> P7Ref {
+    match l.v(i) {
+        .Ref(x) => x,
+        _ => P7Ref { pos: .None },
+    }
+}
+
+priv fn P7Lalr.member(l: P7Lalr, i: u64) -> P7Member {
+    match l.v(i) {
+        .Br(b) => P7Member.of_brackets(b),
+        .N(x) => P7Member.of(x),
+        _ => P7Member {},
+    }
+}
+
+priv fn nd(n: u32) -> P7V { .N(.Some(n)) }
+
+/// A node with a keyword, an optional expression and `;`: `break`, `return`, ...
+priv fn P7Lalr.keyword_stmt(mut l: P7Lalr, kind: Kind, field: Field) -> P7V {
+    let (k, expr, semi) = (l.tk(1), l.n(2), l.tk(3))
+    let n = l.t.node(kind, l.t.p7_toks(k, semi))
+    l.t.set_tok(n, field, k)
+    l.t.set_child_opt(n, .Expr, expr)
+    l.t.set_tok(n, .SemiColonTkn, semi)
+    nd(n)
+}
+
+/// `keyword stmt_list ';'` of `global`, `static` and `echo`.
+priv fn P7Lalr.list_stmt(mut l: P7Lalr, field: Field) -> P7V {
+    let (k, n, semi) = (l.tk(1), l.nn(2), l.tk(3))
+    l.t.set_pos(n, l.t.p7_toks(k, semi))
+    l.t.set_tok(n, field, k)
+    l.t.set_tok(n, .SemiColonTkn, semi)
+    nd(n)
+}
+
+/// A node holding the single item `$1` in list field `f`, without position.
+priv fn P7Lalr.single(mut l: P7Lalr, kind: Kind, f: Field) -> P7V {
+    let x = l.nn(1)
+    let n = l.t.node(kind, .None)
+    let h = l.t.p7_new_list([x])
+    l.t.p7_kids(n, f, h)
+    nd(n)
+}
+
+/// `$1 ',' $3` appended to list field `f` of node `$1`.
+priv fn P7Lalr.append(mut l: P7Lalr, f: Field) -> P7V {
+    let (n, sep, x) = (l.nn(1), l.tk(2), l.nn(3))
+    l.t.p7_push_kid(n, f, x)
+    l.t.p7_push_tkn(n, .SeparatorTkns, sep)
+    nd(n)
+}
+
+/// `':' inner_statement_list T_END... ';'` of an alternative syntax body.
+priv fn P7Lalr.alt_body(mut l: P7Lalr, kind: Kind, end_field: Field) -> P7V {
+    let (colon, stmts, end, semi) = (l.tk(1), l.l(2), l.tk(3), l.tk(4))
+    let list = l.t.p7_stmt_list(stmts)
+    let n = l.t.node(kind, l.t.p7_toks(colon, semi))
+    l.t.set_tok(n, .ColonTkn, colon)
+    l.t.set_child(n, .Stmt, list)
+    l.t.set_tok(n, end_field, end)
+    l.t.set_tok(n, .SemiColonTkn, semi)
+    nd(n)
+}
+
+/// A `statement` body of a loop or `declare`.
+priv fn P7Lalr.body(mut l: P7Lalr, kind: Kind) -> P7V {
+    let stmt = l.n(1)
+    let n = l.t.node(kind, l.t.npos(stmt))
+    l.t.set_child_opt(n, .Stmt, stmt)
+    nd(n)
+}
+
+/// Foreach value: `&$v` arrives as a partial `StmtForeach`.
+priv fn P7Lalr.foreach_var(mut l: P7Lalr, stmt: u32, var: Option<u32>) {
+    if var is .Some(v) {
+        if l.t.kind(v) == .StmtForeach {
+            l.t.p7_copy(v, stmt, .AmpersandTkn)
+            l.t.p7_copy(v, stmt, .Var)
+            return
+        }
+    }
+    l.t.set_child_opt(stmt, .Var, var)
+}
+
+/// Copy `extends_from` and `implements_list`, partial `StmtClass` nodes.
+priv fn P7Lalr.class_head(mut l: P7Lalr, class: u32, ext: Option<u32>, imp: Option<u32>) {
+    if ext is .Some(e) {
+        if l.t.kind(e) == .StmtClass {
+            l.t.p7_copy(e, class, .ExtendsTkn)
+            l.t.p7_copy(e, class, .Extends)
+        }
+    }
+    if imp is .Some(i) {
+        if l.t.kind(i) == .StmtClass {
+            l.t.p7_copy(i, class, .ImplementsTkn)
+            l.t.p7_copy(i, class, .Implements)
+            l.t.p7_copy(i, class, .ImplementsSeparatorTkns)
+        }
+    }
+}
+
+/// `list(...)` or `[...]` at `$at`, with `= expr` after it when `assign`.
+priv fn P7Lalr.list_expr(mut l: P7Lalr, keyword: bool, assign: bool) -> P7V {
+    let at: u64 = if keyword { 2 } else { 1 }
+    let kw: Option<u32> = if keyword { .Some(l.tk(1)) } else { .None }
+    let (o, pairs, c) = (l.tk(at), l.s(at + 1), l.tk(at + 2))
+    let list = l.t.p7_array(.ExprList, kw, o, pairs, c)
+    if !assign { return nd(list) }
+    let (eq, expr) = (l.tk(at + 3), l.n(at + 4))
+    let n = l.t.node(.ExprAssign, join(l.t.pos(list), l.t.npos(expr)))
+    l.t.set_child(n, .Var, list)
+    l.t.set_tok(n, .EqualTkn, eq)
+    l.t.set_child_opt(n, .Expr, expr)
+    nd(n)
+}
+
+/// `$1 trait_method_reference` at the start of a trait alias.
+priv fn P7Lalr.trait_alias(mut l: P7Lalr, pos: Option<Pos>, r: P7Ref, k: u32) -> u32 {
+    let n = l.t.node(.StmtTraitUseAlias, pos)
+    l.t.set_child_opt(n, .Trait, r.trait_)
+    l.t.set_tok_opt(n, .DoubleColonTkn, r.dc)
+    l.t.set_child_opt(n, .Method, r.method)
+    l.t.set_tok(n, .AsTkn, k)
+    n
+}
+
+/// `T_X '(' expr ')'` of `empty` and `eval`.
+priv fn P7Lalr.paren_expr(mut l: P7Lalr, kind: Kind, field: Field) -> P7V {
+    let (k, o, expr, c) = (l.tk(1), l.tk(2), l.n(3), l.tk(4))
+    let n = l.t.node(kind, l.t.p7_toks(k, c))
+    l.t.set_tok(n, field, k)
+    l.t.set_tok(n, .OpenParenthesisTkn, o)
+    l.t.set_child_opt(n, .Expr, expr)
+    l.t.set_tok(n, .CloseParenthesisTkn, c)
+    nd(n)
+}
+
+/// An `ExprArrayItem`.
+priv fn P7Lalr.item(mut l: P7Lalr, pos: Option<Pos>, key: Option<u32>, arrow: Option<u32>, amp: Option<u32>, dots: Option<u32>, val: Option<u32>) -> P7V {
+    let n = l.t.node(.ExprArrayItem, pos)
+    l.t.set_child_opt(n, .Key, key)
+    l.t.set_tok_opt(n, .DoubleArrowTkn, arrow)
+    l.t.set_tok_opt(n, .AmpersandTkn, amp)
+    l.t.set_tok_opt(n, .EllipsisTkn, dots)
+    l.t.set_child_opt(n, .Val, val)
+    nd(n)
+}
+
+/// A `ScalarEncapsedStringVar` of `${...}`.
+priv fn P7Lalr.string_var(mut l: P7Lalr, pos: Option<Pos>, open: u32, name: Option<u32>) -> u32 {
+    let n = l.t.node(.ScalarEncapsedStringVar, pos)
+    l.t.set_tok(n, .DollarOpenCurlyBracketTkn, open)
+    l.t.set_child_opt(n, .Name, name)
+    n
+}
+
+/// Semantic action of `rule` over its right-hand side values.
+priv fn P7Lalr.act(mut l: P7Lalr, rule: i32) -> P7V {
+    match rule {
+        1 => {
+            let stmts = l.l(1)
+            let end = if l.look is .Some(x) { l.t.tok(x) } else { Token {} }
+            end.has_value = false
+            let end_tkn = l.t.add_token(end)
+            let n = l.t.node(.Root, l.t.p7_list(stmts))
+            l.t.p7_kids(n, .Stmts, stmts)
+            l.t.set_tok(n, .EndTkn, end_tkn)
+            l.root = .Some(n)
+            .E
+        },
+        79 | 123 => {
+            let list = l.l(1)
+            if l.n(2) is .Some(stmt) { list = l.t.p7_lpush(list, stmt) }
+            .L(list)
+        },
+        80 | 124 | 156 | 243 | 395 => .L(l.t.p7_new_list([])),
+        81 => .Sep(l.t.p7_sep_one(l.t.p7_name_part(l.tk(1)))),
+        82 => {
+            let parts = l.s(1)
+            let part = l.t.p7_name_part(l.tk(3))
+            l.t.p7_sep_push(mut parts, l.tk(2), part)
+            .Sep(parts)
+        },
+        83 => nd(l.t.p7_name(l.s(1))),
+        84 | 85 => {
+            let rel = rule == 84
+            let at: u64 = if rel { 2 } else { 1 }
+            let (first, sep, parts) = (l.tk(1), l.tk(at), l.s(at + 1))
+            let n = l.t.node(if rel { .NameRelative } else { .NameFullyQualified }, l.t.p7_tl(first, parts.items))
+            if rel { l.t.set_tok(n, .NsTkn, first) }
+            l.t.set_tok(n, .NsSeparatorTkn, sep)
+            l.t.p7_sep(n, .Parts, .SeparatorTkns, parts)
+            nd(n)
+        },
+        86 | 125 | 160 | 178 | 180 | 182 | 219 | 393 | 398 | 424 => .N(.None),
+        92 | 131 => {
+            let (h, o, c, s) = (l.tk(1), l.tk(2), l.tk(3), l.tk(4))
+            let n = l.t.node(.StmtHaltCompiler, l.t.p7_toks(h, s))
+            l.t.set_tok(n, .HaltCompilerTkn, h)
+            l.t.set_tok(n, .OpenParenthesisTkn, o)
+            l.t.set_tok(n, .CloseParenthesisTkn, c)
+            l.t.set_tok(n, .SemiColonTkn, s)
+            nd(n)
+        },
+        93 => {
+            let (ns, parts, semi) = (l.tk(1), l.s(2), l.tk(3))
+            let name = l.t.p7_name(parts)
+            let n = l.t.node(.StmtNamespace, l.t.p7_toks(ns, semi))
+            l.t.set_tok(n, .NsTkn, ns)
+            l.t.set_child(n, .Name, name)
+            l.t.set_tok(n, .SemiColonTkn, semi)
+            nd(n)
+        },
+        94 | 95 => {
+            let named = rule == 94
+            let at: u64 = if named { 3 } else { 2 }
+            let ns = l.tk(1)
+            let (open, stmts, close) = (l.tk(at), l.l(at + 1), l.tk(at + 2))
+            let name: Option<u32> = if named { .Some(l.t.p7_name(l.s(2))) } else { .None }
+            let n = l.t.node(.StmtNamespace, l.t.p7_toks(ns, close))
+            l.t.set_tok(n, .NsTkn, ns)
+            l.t.set_child_opt(n, .Name, name)
+            l.t.set_tok(n, .OpenCurlyBracketTkn, open)
+            l.t.p7_kids(n, .Stmts, stmts)
+            l.t.set_tok(n, .CloseCurlyBracketTkn, close)
+            nd(n)
+        },
+        96 | 97 => {
+            let typed = rule == 97
+            let at: u64 = if typed { 3 } else { 2 }
+            let (u, g, semi) = (l.tk(1), l.nn(at), l.tk(at + 1))
+            l.t.set_pos(g, l.t.p7_toks(u, semi))
+            l.t.set_tok(g, .UseTkn, u)
+            if typed { l.t.set_child_opt(g, .Type, l.n(2)) }
+            l.t.set_tok(g, .SemiColonTkn, semi)
+            nd(g)
+        },
+        98 | 99 => {
+            let typed = rule == 99
+            let at: u64 = if typed { 3 } else { 2 }
+            let (u, uses, semi) = (l.tk(1), l.s(at), l.tk(at + 1))
+            let n = l.t.node(.StmtUseList, l.t.p7_toks(u, semi))
+            l.t.set_tok(n, .UseTkn, u)
+            if typed { l.t.set_child_opt(n, .Type, l.n(2)) }
+            l.t.p7_sep(n, .Uses, .SeparatorTkns, uses)
+            l.t.set_tok(n, .SemiColonTkn, semi)
+            nd(n)
+        },
+        100 => {
+            let (c, consts, semi) = (l.tk(1), l.s(2), l.tk(3))
+            let n = l.t.node(.StmtConstList, l.t.p7_toks(c, semi))
+            l.t.set_tok(n, .ConstTkn, c)
+            l.t.p7_sep(n, .Consts, .SeparatorTkns, consts)
+            l.t.set_tok(n, .SemiColonTkn, semi)
+            nd(n)
+        },
+        101 | 102 | 174 | 175 | 223 | 224 | 273 | 274 | 275 | 276 | 277 | 278 | 389 | 453 | 456 => nd(l.t.p7_ident(l.tk(1))),
+        103 | 104 | 105 | 106 => {
+            let lead = rule == 104 || rule == 106
+            let at: u64 = if lead { 2 } else { 1 }
+            let (prefix, sep, open, uses, comma, close) = (l.s(at), l.tk(at + 1), l.tk(at + 2), l.s(at + 3), l.ot(at + 4), l.tk(at + 5))
+            if comma is .Some(x) { uses.seps = l.t.p7_lpush(uses.seps, x) }
+            let pos = if lead { l.t.p7_toks(l.tk(1), close) } else { l.t.p7_lt(prefix.items, close) }
+            let name = l.t.p7_name(prefix)
+            let n = l.t.node(.StmtGroupUseList, pos)
+            if lead { l.t.set_tok(n, .LeadingNsSeparatorTkn, l.tk(1)) }
+            l.t.set_child(n, .Prefix, name)
+            l.t.set_tok(n, .NsSeparatorTkn, sep)
+            l.t.set_tok(n, .OpenCurlyBracketTkn, open)
+            l.t.p7_sep(n, .Uses, .SeparatorTkns, uses)
+            l.t.set_tok(n, .CloseCurlyBracketTkn, close)
+            nd(n)
+        },
+        107 | 166 | 168 | 377 => .T(.None),
+        109 | 111 | 113 | 121 | 216 | 249 | 279 | 283 | 292 | 381 | 462 | 494 => {
+            let items = l.s(1)
+            l.t.p7_sep_push(mut items, l.tk(2), l.nn(3))
+            .Sep(items)
+        },
+        110 | 112 | 114 | 122 | 215 | 248 | 280 | 284 | 293 | 382 | 463 | 493 => .Sep(l.t.p7_sep_one(l.nn(1))),
+        116 => {
+            let (ty, decl) = (l.n(1), l.nn(2))
+            l.t.set_pos(decl, join(l.t.npos(ty), l.t.pos(decl)))
+            l.t.set_child_opt(decl, .Type, ty)
+            nd(decl)
+        },
+        117 | 118 => {
+            let parts = l.s(1)
+            let pos = if rule == 117 { l.t.p7_list(parts.items) } else { l.t.p7_lt(parts.items, l.tk(3)) }
+            let name = l.t.p7_name(parts)
+            let n = l.t.node(.StmtUse, pos)
+            l.t.set_child(n, .Uses, name)
+            if rule == 118 {
+                let alias = l.t.p7_ident(l.tk(3))
+                l.t.set_tok(n, .AsTkn, l.tk(2))
+                l.t.set_child(n, .Alias, alias)
+            }
+            nd(n)
+        },
+        120 => {
+            let (sep, decl) = (l.tk(1), l.nn(2))
+            l.t.set_pos(decl, l.t.p7_tn(sep, l.t.pos(decl)))
+            l.t.set_tok(decl, .NsSeparatorTkn, sep)
+            nd(decl)
+        },
+        132 | 266 => {
+            let (open, stmts, close) = (l.tk(1), l.l(2), l.tk(3))
+            let n = l.t.node(.StmtStmtList, l.t.p7_toks(open, close))
+            l.t.set_tok(n, .OpenCurlyBracketTkn, open)
+            l.t.p7_kids(n, .Stmts, stmts)
+            l.t.set_tok(n, .CloseCurlyBracketTkn, close)
+            nd(n)
+        },
+        135 | 138 => {
+            let (k, o, cond, c, stmt) = (l.tk(1), l.tk(2), l.n(3), l.tk(4), l.nn(5))
+            l.t.set_pos(stmt, l.t.p7_tn(k, l.t.pos(stmt)))
+            l.t.set_tok(stmt, if rule == 135 { .WhileTkn } else { .SwitchTkn }, k)
+            l.t.set_tok(stmt, .OpenParenthesisTkn, o)
+            l.t.set_child_opt(stmt, .Cond, cond)
+            l.t.set_tok(stmt, .CloseParenthesisTkn, c)
+            nd(stmt)
+        },
+        136 => {
+            let (d, stmt, w, o, cond, c, semi) = (l.tk(1), l.n(2), l.tk(3), l.tk(4), l.n(5), l.tk(6), l.tk(7))
+            let n = l.t.node(.StmtDo, l.t.p7_toks(d, semi))
+            l.t.set_tok(n, .DoTkn, d)
+            l.t.set_child_opt(n, .Stmt, stmt)
+            l.t.set_tok(n, .WhileTkn, w)
+            l.t.set_tok(n, .OpenParenthesisTkn, o)
+            l.t.set_child_opt(n, .Cond, cond)
+            l.t.set_tok(n, .CloseParenthesisTkn, c)
+            l.t.set_tok(n, .SemiColonTkn, semi)
+            nd(n)
+        },
+        137 => {
+            let (f, o, init, s1, cond, s2, lp, c) = (l.tk(1), l.tk(2), l.s(3), l.tk(4), l.s(5), l.tk(6), l.s(7), l.tk(8))
+            let stmt = l.nn(9)
+            l.t.set_pos(stmt, l.t.p7_tn(f, l.t.pos(stmt)))
+            l.t.set_tok(stmt, .ForTkn, f)
+            l.t.set_tok(stmt, .OpenParenthesisTkn, o)
+            l.t.p7_sep(stmt, .Init, .InitSeparatorTkns, init)
+            l.t.set_tok(stmt, .InitSemiColonTkn, s1)
+            l.t.p7_sep(stmt, .Cond, .CondSeparatorTkns, cond)
+            l.t.set_tok(stmt, .CondSemiColonTkn, s2)
+            l.t.p7_sep(stmt, .Loop, .LoopSeparatorTkns, lp)
+            l.t.set_tok(stmt, .CloseParenthesisTkn, c)
+            nd(stmt)
+        },
+        139 => l.keyword_stmt(.StmtBreak, .BreakTkn),
+        140 => l.keyword_stmt(.StmtContinue, .ContinueTkn),
+        141 => l.keyword_stmt(.StmtReturn, .ReturnTkn),
+        142 => l.list_stmt(.GlobalTkn),
+        143 => l.list_stmt(.StaticTkn),
+        144 => l.list_stmt(.EchoTkn),
+        145 => nd(l.t.p7_inline_html(l.tk(1))),
+        146 => {
+            let (expr, semi) = (l.n(1), l.tk(2))
+            let n = l.t.node(.StmtExpression, l.t.p7_nt(l.t.npos(expr), semi))
+            l.t.set_child_opt(n, .Expr, expr)
+            l.t.set_tok(n, .SemiColonTkn, semi)
+            nd(n)
+        },
+        147 => {
+            let (u, o, stmt, comma, c, semi) = (l.tk(1), l.tk(2), l.nn(3), l.ot(4), l.tk(5), l.tk(6))
+            l.t.set_pos(stmt, l.t.p7_toks(u, semi))
+            l.t.set_tok(stmt, .UnsetTkn, u)
+            l.t.set_tok(stmt, .OpenParenthesisTkn, o)
+            if comma is .Some(x) { l.t.p7_push_tkn(stmt, .SeparatorTkns, x) }
+            l.t.set_tok(stmt, .CloseParenthesisTkn, c)
+            l.t.set_tok(stmt, .SemiColonTkn, semi)
+            nd(stmt)
+        },
+        148 | 149 => {
+            let keyed = rule == 149
+            let (f, o, expr, as_tkn) = (l.tk(1), l.tk(2), l.n(3), l.tk(4))
+            let at: u64 = if keyed { 7 } else { 5 }
+            let (var, c, stmt) = (l.n(at), l.tk(at + 1), l.nn(at + 2))
+            l.t.set_pos(stmt, l.t.p7_tn(f, l.t.pos(stmt)))
+            l.t.set_tok(stmt, .ForeachTkn, f)
+            l.t.set_tok(stmt, .OpenParenthesisTkn, o)
+            l.t.set_child_opt(stmt, .Expr, expr)
+            l.t.set_tok(stmt, .AsTkn, as_tkn)
+            if keyed {
+                l.t.set_child_opt(stmt, .Key, l.n(5))
+                l.t.set_tok(stmt, .DoubleArrowTkn, l.tk(6))
+            }
+            l.foreach_var(stmt, var)
+            l.t.set_tok(stmt, .CloseParenthesisTkn, c)
+            nd(stmt)
+        },
+        150 => {
+            let (d, o, consts, c, stmt) = (l.tk(1), l.tk(2), l.s(3), l.tk(4), l.nn(5))
+            l.t.set_pos(stmt, l.t.p7_tn(d, l.t.pos(stmt)))
+            l.t.set_tok(stmt, .DeclareTkn, d)
+            l.t.set_tok(stmt, .OpenParenthesisTkn, o)
+            l.t.p7_sep(stmt, .Consts, .SeparatorTkns, consts)
+            l.t.set_tok(stmt, .CloseParenthesisTkn, c)
+            nd(stmt)
+        },
+        151 | 250 | 265 => nd(l.t.p7_nop(l.tk(1))),
+        152 => {
+            let (k, o, stmts, c, catches, finally) = (l.tk(1), l.tk(2), l.l(3), l.tk(4), l.l(5), l.n(6))
+            let pos = if finally.is_some() { l.t.p7_tn(k, l.t.npos(finally)) } else { l.t.p7_tl(k, catches) }
+            let n = l.t.node(.StmtTry, pos)
+            l.t.set_tok(n, .TryTkn, k)
+            l.t.set_tok(n, .OpenCurlyBracketTkn, o)
+            l.t.p7_kids(n, .Stmts, stmts)
+            l.t.set_tok(n, .CloseCurlyBracketTkn, c)
+            l.t.p7_kids(n, .Catches, catches)
+            l.t.set_child_opt(n, .Finally, finally)
+            nd(n)
+        },
+        153 => l.keyword_stmt(.StmtThrow, .ThrowTkn),
+        154 => {
+            let (k, label, semi) = (l.tk(1), l.tk(2), l.tk(3))
+            let id = l.t.p7_ident(label)
+            let n = l.t.node(.StmtGoto, l.t.p7_toks(k, semi))
+            l.t.set_tok(n, .GotoTkn, k)
+            l.t.set_child(n, .Label, id)
+            l.t.set_tok(n, .SemiColonTkn, semi)
+            nd(n)
+        },
+        155 => {
+            let (label, colon) = (l.tk(1), l.tk(2))
+            let id = l.t.p7_ident(label)
+            let n = l.t.node(.StmtLabel, l.t.p7_toks(label, colon))
+            l.t.set_child(n, .Name, id)
+            l.t.set_tok(n, .ColonTkn, colon)
+            nd(n)
+        },
+        157 => {
+            let catches = l.l(1)
+            let (k, o, catch, v, c, oc, stmts, cc) = (l.tk(2), l.tk(3), l.nn(4), l.tk(5), l.tk(6), l.tk(7), l.l(8), l.tk(9))
+            let var = l.t.p7_var(v)
+            l.t.set_pos(catch, l.t.p7_toks(k, cc))
+            l.t.set_tok(catch, .CatchTkn, k)
+            l.t.set_tok(catch, .OpenParenthesisTkn, o)
+            l.t.set_child(catch, .Var, var)
+            l.t.set_tok(catch, .CloseParenthesisTkn, c)
+            l.t.set_tok(catch, .OpenCurlyBracketTkn, oc)
+            l.t.p7_kids(catch, .Stmts, stmts)
+            l.t.set_tok(catch, .CloseCurlyBracketTkn, cc)
+            .L(l.t.p7_lpush(catches, catch))
+        },
+        158 => l.single(.StmtCatch, .Types),
+        159 => {
+            let (catch, sep, ty) = (l.nn(1), l.tk(2), l.nn(3))
+            l.t.p7_push_tkn(catch, .SeparatorTkns, sep)
+            l.t.p7_push_kid(catch, .Types, ty)
+            nd(catch)
+        },
+        161 => {
+            let (k, o, stmts, c) = (l.tk(1), l.tk(2), l.l(3), l.tk(4))
+            let n = l.t.node(.StmtFinally, l.t.p7_toks(k, c))
+            l.t.set_tok(n, .FinallyTkn, k)
+            l.t.set_tok(n, .OpenCurlyBracketTkn, o)
+            l.t.p7_kids(n, .Stmts, stmts)
+            l.t.set_tok(n, .CloseCurlyBracketTkn, c)
+            nd(n)
+        },
+        162 => l.single(.StmtUnset, .Vars),
+        163 => l.append(.Vars),
+        165 => {
+            let (f, amp, nm, o, params, c, ret, oc, stmts, cc) = (l.tk(1), l.ot(2), l.tk(3), l.tk(5), l.s(6), l.tk(7), l.ret(8), l.tk(9), l.l(10), l.tk(11))
+            let name = l.t.p7_ident(nm)
+            let n = l.t.node(.StmtFunction, l.t.p7_toks(f, cc))
+            l.t.set_tok(n, .FunctionTkn, f)
+            l.t.set_tok_opt(n, .AmpersandTkn, amp)
+            l.t.set_child(n, .Name, name)
+            l.t.set_tok(n, .OpenParenthesisTkn, o)
+            l.t.p7_sep(n, .Params, .SeparatorTkns, params)
+            l.t.set_tok(n, .CloseParenthesisTkn, c)
+            l.t.set_tok_opt(n, .ColonTkn, ret.colon)
+            l.t.set_child_opt(n, .ReturnType, ret.ty)
+            l.t.set_tok(n, .OpenCurlyBracketTkn, oc)
+            l.t.p7_kids(n, .Stmts, stmts)
+            l.t.set_tok(n, .CloseCurlyBracketTkn, cc)
+            nd(n)
+        },
+        170 | 171 => {
+            let mods = rule == 170
+            let at: u64 = if mods { 2 } else { 1 }
+            let (k, nm, ext, imp, oc, stmts, cc) = (l.tk(at), l.tk(at + 1), l.n(at + 2), l.n(at + 3), l.tk(at + 5), l.l(at + 6), l.tk(at + 7))
+            let modifiers = if mods { l.l(1) } else { P7_NIL }
+            let pos = if mods { l.t.p7_opt_lt(modifiers, k, cc) } else { l.t.p7_toks(k, cc) }
+            let name = l.t.p7_ident(nm)
+            let n = l.t.node(.StmtClass, pos)
+            l.t.p7_kids(n, .Modifiers, modifiers)
+            l.t.set_tok(n, .ClassTkn, k)
+            l.t.set_child(n, .Name, name)
+            l.t.set_tok(n, .OpenCurlyBracketTkn, oc)
+            l.t.p7_kids(n, .Stmts, stmts)
+            l.t.set_tok(n, .CloseCurlyBracketTkn, cc)
+            l.class_head(n, ext, imp)
+            nd(n)
+        },
+        172 | 253 | 271 => .L(l.t.p7_new_list([l.nn(1)])),
+        173 | 242 | 254 | 272 => .L(l.t.p7_lpush(l.l(1), l.nn(2))),
+        176 | 177 => {
+            let iface = rule == 177
+            let at: u64 = if iface { 5 } else { 4 }
+            let (k, nm, oc, stmts, cc) = (l.tk(1), l.tk(2), l.tk(at), l.l(at + 1), l.tk(at + 2))
+            let name = l.t.p7_ident(nm)
+            let n = l.t.node(if iface { .StmtInterface } else { .StmtTrait }, l.t.p7_toks(k, cc))
+            l.t.set_tok(n, if iface { .InterfaceTkn } else { .TraitTkn }, k)
+            l.t.set_child(n, .Name, name)
+            if iface {
+                if l.n(3) is .Some(ext) {
+                    l.t.p7_copy(ext, n, .ExtendsTkn)
+                    l.t.p7_copy(ext, n, .Extends)
+                    l.t.p7_copy(ext, n, .ExtendsSeparatorTkns)
+                }
+            }
+            l.t.set_tok(n, .OpenCurlyBracketTkn, oc)
+            l.t.p7_kids(n, .Stmts, stmts)
+            l.t.set_tok(n, .CloseCurlyBracketTkn, cc)
+            nd(n)
+        },
+        179 => {
+            let (k, ext) = (l.tk(1), l.n(2))
+            let n = l.t.node(.StmtClass, l.t.p7_tn(k, l.t.npos(ext)))
+            l.t.set_tok(n, .ExtendsTkn, k)
+            l.t.set_child_opt(n, .Extends, ext)
+            nd(n)
+        },
+        181 => {
+            let (k, names) = (l.tk(1), l.s(2))
+            let n = l.t.node(.StmtInterface, l.t.p7_tl(k, names.items))
+            l.t.set_tok(n, .ExtendsTkn, k)
+            l.t.p7_sep(n, .Extends, .ExtendsSeparatorTkns, names)
+            nd(n)
+        },
+        183 => {
+            let (k, names) = (l.tk(1), l.s(2))
+            let n = l.t.node(.StmtClass, l.t.p7_tl(k, names.items))
+            l.t.set_tok(n, .ImplementsTkn, k)
+            l.t.p7_sep(n, .Implements, .ImplementsSeparatorTkns, names)
+            nd(n)
+        },
+        185 => {
+            let (amp, v) = (l.tk(1), l.n(2))
+            let n = l.t.node(.StmtForeach, l.t.p7_tn(amp, l.t.npos(v)))
+            l.t.set_tok(n, .AmpersandTkn, amp)
+            l.t.set_child_opt(n, .Var, v)
+            nd(n)
+        },
+        186 => l.list_expr(true, false),
+        297 => l.list_expr(true, true),
+        187 => l.list_expr(false, false),
+        298 => l.list_expr(false, true),
+        188 => l.body(.StmtFor),
+        189 => l.alt_body(.StmtFor, .EndForTkn),
+        190 => l.body(.StmtForeach),
+        191 => l.alt_body(.StmtForeach, .EndForeachTkn),
+        192 => l.body(.StmtDeclare),
+        193 => l.alt_body(.StmtDeclare, .EndDeclareTkn),
+        194 | 195 => {
+            let sep = rule == 195
+            let at: u64 = if sep { 3 } else { 2 }
+            let (o, cases, c) = (l.tk(1), l.l(at), l.tk(at + 1))
+            let n = l.t.node(.StmtSwitch, l.t.p7_toks(o, c))
+            l.t.set_tok(n, .OpenCurlyBracketTkn, o)
+            if sep { l.t.set_tok(n, .CaseSeparatorTkn, l.tk(2)) }
+            l.t.p7_kids(n, .Cases, cases)
+            l.t.set_tok(n, .CloseCurlyBracketTkn, c)
+            nd(n)
+        },
+        196 | 197 => {
+            let sep = rule == 197
+            let at: u64 = if sep { 3 } else { 2 }
+            let (colon, cases, end, semi) = (l.tk(1), l.l(at), l.tk(at + 1), l.tk(at + 2))
+            let n = l.t.node(.StmtSwitch, l.t.p7_toks(colon, semi))
+            l.t.set_tok(n, .ColonTkn, colon)
+            if sep { l.t.set_tok(n, .CaseSeparatorTkn, l.tk(2)) }
+            l.t.p7_kids(n, .Cases, cases)
+            l.t.set_tok(n, .EndSwitchTkn, end)
+            l.t.set_tok(n, .SemiColonTkn, semi)
+            nd(n)
+        },
+        198 | 269 => .L(P7_NIL),
+        199 => {
+            let (cases, k, cond, sep, stmts) = (l.l(1), l.tk(2), l.n(3), l.tk(4), l.l(5))
+            let n = l.t.node(.StmtCase, l.t.p7_tl(k, stmts))
+            l.t.set_tok(n, .CaseTkn, k)
+            l.t.set_child_opt(n, .Cond, cond)
+            l.t.set_tok(n, .CaseSeparatorTkn, sep)
+            l.t.p7_kids(n, .Stmts, stmts)
+            .L(l.t.p7_lpush(cases, n))
+        },
+        200 => {
+            let (cases, k, sep, stmts) = (l.l(1), l.tk(2), l.tk(3), l.l(4))
+            let n = l.t.node(.StmtDefault, l.t.p7_tl(k, stmts))
+            l.t.set_tok(n, .DefaultTkn, k)
+            l.t.set_tok(n, .CaseSeparatorTkn, sep)
+            l.t.p7_kids(n, .Stmts, stmts)
+            .L(l.t.p7_lpush(cases, n))
+        },
+        203 => l.body(.StmtWhile),
+        204 => l.alt_body(.StmtWhile, .EndWhileTkn),
+        205 => {
+            let (k, o, cond, c, stmt) = (l.tk(1), l.tk(2), l.n(3), l.tk(4), l.n(5))
+            let n = l.t.node(.StmtIf, l.t.p7_tn(k, l.t.npos(stmt)))
+            l.t.set_tok(n, .IfTkn, k)
+            l.t.set_tok(n, .OpenParenthesisTkn, o)
+            l.t.set_child_opt(n, .Cond, cond)
+            l.t.set_tok(n, .CloseParenthesisTkn, c)
+            l.t.set_child_opt(n, .Stmt, stmt)
+            nd(n)
+        },
+        206 => {
+            let (stmt, k, o, cond, c, body) = (l.nn(1), l.tk(2), l.tk(3), l.n(4), l.tk(5), l.n(6))
+            let end = l.t.npos(body)
+            let n = l.t.node(.StmtElseIf, l.t.p7_tn(k, end))
+            l.t.set_tok(n, .ElseIfTkn, k)
+            l.t.set_tok(n, .OpenParenthesisTkn, o)
+            l.t.set_child_opt(n, .Cond, cond)
+            l.t.set_tok(n, .CloseParenthesisTkn, c)
+            l.t.set_child_opt(n, .Stmt, body)
+            l.t.p7_push_kid(stmt, .ElseIf, n)
+            l.t.set_pos(stmt, join(l.t.pos(stmt), end))
+            nd(stmt)
+        },
+        208 => {
+            let (stmt, k, body) = (l.nn(1), l.tk(2), l.n(3))
+            let end = l.t.npos(body)
+            let n = l.t.node(.StmtElse, l.t.p7_tn(k, end))
+            l.t.set_tok(n, .ElseTkn, k)
+            l.t.set_child_opt(n, .Stmt, body)
+            l.t.set_child(stmt, .Else, n)
+            l.t.set_pos(stmt, join(l.t.pos(stmt), end))
+            nd(stmt)
+        },
+        209 => {
+            let (k, o, cond, c, colon, stmts) = (l.tk(1), l.tk(2), l.n(3), l.tk(4), l.tk(5), l.l(6))
+            let pos = l.t.p7_tl(k, stmts)
+            let list = l.t.p7_stmt_list(stmts)
+            let n = l.t.node(.StmtIf, pos)
+            l.t.set_tok(n, .IfTkn, k)
+            l.t.set_tok(n, .OpenParenthesisTkn, o)
+            l.t.set_child_opt(n, .Cond, cond)
+            l.t.set_tok(n, .CloseParenthesisTkn, c)
+            l.t.set_tok(n, .ColonTkn, colon)
+            l.t.set_child(n, .Stmt, list)
+            nd(n)
+        },
+        210 => {
+            let (stmt, k, o, cond, c, colon, stmts) = (l.nn(1), l.tk(2), l.tk(3), l.n(4), l.tk(5), l.tk(6), l.l(7))
+            let pos = l.t.p7_tl(k, stmts)
+            let list = l.t.p7_stmt_list(stmts)
+            let n = l.t.node(.StmtElseIf, pos)
+            l.t.set_tok(n, .ElseIfTkn, k)
+            l.t.set_tok(n, .OpenParenthesisTkn, o)
+            l.t.set_child_opt(n, .Cond, cond)
+            l.t.set_tok(n, .CloseParenthesisTkn, c)
+            l.t.set_tok(n, .ColonTkn, colon)
+            l.t.set_child(n, .Stmt, list)
+            l.t.p7_push_kid(stmt, .ElseIf, n)
+            nd(stmt)
+        },
+        211 | 212 => {
+            let stmt = l.nn(1)
+            let at: u64 = if rule == 212 { 5 } else { 2 }
+            let (end, semi) = (l.tk(at), l.tk(at + 1))
+            if rule == 212 {
+                let (k, colon, stmts) = (l.tk(2), l.tk(3), l.l(4))
+                let pos = l.t.p7_tl(k, stmts)
+                let list = l.t.p7_stmt_list(stmts)
+                let n = l.t.node(.StmtElse, pos)
+                l.t.set_tok(n, .ElseTkn, k)
+                l.t.set_tok(n, .ColonTkn, colon)
+                l.t.set_child(n, .Stmt, list)
+                l.t.set_child(stmt, .Else, n)
+            }
+            l.t.set_pos(stmt, l.t.p7_nt(l.t.pos(stmt), semi))
+            l.t.set_tok(stmt, .EndIfTkn, end)
+            l.t.set_tok(stmt, .SemiColonTkn, semi)
+            nd(stmt)
+        },
+        214 | 290 => .Sep(P7Sep {}),
+        217 => nd(l.t.p7_parameter(l.n(1), l.ot(2), l.ot(3), l.tk(4), .None, .None)),
+        218 => nd(l.t.p7_parameter(l.n(1), l.ot(2), l.ot(3), l.tk(4), .Some(l.tk(5)), l.n(6))),
+        222 => {
+            let (q, ty) = (l.tk(1), l.n(2))
+            let n = l.t.node(.Nullable, l.t.p7_tn(q, l.t.npos(ty)))
+            l.t.set_tok(n, .QuestionTkn, q)
+            l.t.set_child_opt(n, .Expr, ty)
+            nd(n)
+        },
+        226 => .Ret(P7Ret {}),
+        227 => .Ret(P7Ret { colon: .Some(l.tk(1)), ty: l.n(2) }),
+        228 => {
+            let (o, c) = (l.tk(1), l.tk(2))
+            .Args(P7Args { pos: l.t.p7_toks(o, c), open: .Some(o), close: .Some(c) })
+        },
+        229 => {
+            let (o, args, comma, c) = (l.tk(1), l.args(2), l.ot(3), l.tk(4))
+            args.pos = l.t.p7_toks(o, c)
+            args.open = .Some(o)
+            if comma is .Some(x) { args.seps = l.t.p7_lpush(args.seps, x) }
+            args.close = .Some(c)
+            .Args(args)
+        },
+        230 => .Args(P7Args { args: l.t.p7_new_list([l.nn(1)]) }),
+        231 => {
+            let (args, sep, arg) = (l.args(1), l.tk(2), l.nn(3))
+            args.seps = l.t.p7_lpush(args.seps, sep)
+            args.args = l.t.p7_lpush(args.args, arg)
+            .Args(args)
+        },
+        232 => {
+            let expr = l.n(1)
+            let n = l.t.node(.Argument, l.t.npos(expr))
+            l.t.set_child_opt(n, .Expr, expr)
+            nd(n)
+        },
+        233 | 234 => {
+            let (x, expr) = (l.tk(1), l.n(2))
+            let n = l.t.node(.Argument, l.t.p7_tn(x, l.t.npos(expr)))
+            l.t.set_tok(n, if rule == 233 { .VariadicTkn } else { .AmpersandTkn }, x)
+            l.t.set_child_opt(n, .Expr, expr)
+            nd(n)
+        },
+        235 | 238 => l.append(.Vars),
+        236 => l.single(.StmtGlobal, .Vars),
+        239 => l.single(.StmtStatic, .Vars),
+        240 | 241 => {
+            let v = l.tk(1)
+            let var = l.t.p7_var(v)
+            if rule == 240 {
+                let n = l.t.node(.StmtStaticVar, l.t.p7_tok(v))
+                l.t.set_child(n, .Var, var)
+                return nd(n)
+            }
+            let (eq, expr) = (l.tk(2), l.n(3))
+            let n = l.t.node(.StmtStaticVar, l.t.p7_tn(v, l.t.npos(expr)))
+            l.t.set_child(n, .Var, var)
+            l.t.set_tok(n, .EqualTkn, eq)
+            l.t.set_child_opt(n, .Expr, expr)
+            nd(n)
+        },
+        244 => {
+            let (mods, ty, props, semi) = (l.l(1), l.n(2), l.s(3), l.tk(4))
+            let n = l.t.node(.StmtPropertyList, l.t.p7_lt(mods, semi))
+            l.t.p7_kids(n, .Modifiers, mods)
+            l.t.set_child_opt(n, .Type, ty)
+            l.t.p7_sep(n, .Props, .SeparatorTkns, props)
+            l.t.set_tok(n, .SemiColonTkn, semi)
+            nd(n)
+        },
+        245 => {
+            let (mods, k, consts, semi) = (l.l(1), l.tk(2), l.s(3), l.tk(4))
+            let n = l.t.node(.StmtClassConstList, l.t.p7_opt_lt(mods, k, semi))
+            l.t.p7_kids(n, .Modifiers, mods)
+            l.t.set_tok(n, .ConstTkn, k)
+            l.t.p7_sep(n, .Consts, .SeparatorTkns, consts)
+            l.t.set_tok(n, .SemiColonTkn, semi)
+            nd(n)
+        },
+        246 => {
+            let (k, traits) = (l.tk(1), l.s(2))
+            let adaptations = l.v(3)
+            let end: Option<Pos> = match adaptations {
+                .Adapt(a) => a.pos,
+                .N(x) => l.t.npos(x),
+                _ => .None,
+            }
+            let n = l.t.node(.StmtTraitUse, l.t.p7_tn(k, end))
+            l.t.set_tok(n, .UseTkn, k)
+            l.t.p7_sep(n, .Traits, .SeparatorTkns, traits)
+            match adaptations {
+                .Adapt(a) => {
+                    l.t.set_tok(n, .OpenCurlyBracketTkn, a.open)
+                    l.t.p7_kids(n, .Adaptations, a.list)
+                    l.t.set_tok(n, .CloseCurlyBracketTkn, a.close)
+                },
+                .N(x) => {
+                    if x is .Some(nop) { l.t.p7_copy(nop, n, .SemiColonTkn) }
+                },
+                _ => {},
+            }
+            nd(n)
+        },
+        247 => {
+            let (mods, k, amp, nm, o, params, c, ret, body) = (l.l(1), l.tk(2), l.ot(3), l.tk(4), l.tk(6), l.s(7), l.tk(8), l.ret(9), l.n(10))
+            let pos = if mods != P7_NIL { l.t.p7_ln(mods, l.t.npos(body)) } else { l.t.p7_tn(k, l.t.npos(body)) }
+            let name = l.t.p7_ident(nm)
+            let n = l.t.node(.StmtClassMethod, pos)
+            l.t.p7_kids(n, .Modifiers, mods)
+            l.t.set_tok(n, .FunctionTkn, k)
+            l.t.set_tok_opt(n, .AmpersandTkn, amp)
+            l.t.set_child(n, .Name, name)
+            l.t.set_tok(n, .OpenParenthesisTkn, o)
+            l.t.p7_sep(n, .Params, .SeparatorTkns, params)
+            l.t.set_tok(n, .CloseParenthesisTkn, c)
+            l.t.set_tok_opt(n, .ColonTkn, ret.colon)
+            l.t.set_child_opt(n, .ReturnType, ret.ty)
+            l.t.set_child_opt(n, .Stmt, body)
+            nd(n)
+        },
+        251 => {
+            let (o, c) = (l.tk(1), l.tk(2))
+            .Adapt(P7Adapt { pos: l.t.p7_toks(o, c), open: o, list: P7_NIL, close: c })
+        },
+        252 => {
+            let (o, items, c) = (l.tk(1), l.l(2), l.tk(3))
+            .Adapt(P7Adapt { pos: l.t.p7_toks(o, c), open: o, list: items, close: c })
+        },
+        255 | 256 => {
+            let (stmt, semi) = (l.nn(1), l.tk(2))
+            l.t.set_tok(stmt, .SemiColonTkn, semi)
+            nd(stmt)
+        },
+        257 => {
+            let (r, k, names) = (l.mref(1), l.tk(2), l.s(3))
+            let n = l.t.node(.StmtTraitUsePrecedence, l.t.p7_nl(r.pos, names.items))
+            l.t.set_child_opt(n, .Trait, r.trait_)
+            l.t.set_tok_opt(n, .DoubleColonTkn, r.dc)
+            l.t.set_child_opt(n, .Method, r.method)
+            l.t.set_tok(n, .InsteadofTkn, k)
+            l.t.p7_sep(n, .Insteadof, .SeparatorTkns, names)
+            nd(n)
+        },
+        258 | 259 => {
+            let (r, k, alias) = (l.mref(1), l.tk(2), l.tk(3))
+            let n = l.trait_alias(l.t.p7_nt(r.pos, alias), r, k)
+            let id = l.t.p7_ident(alias)
+            l.t.set_child(n, .Alias, id)
+            nd(n)
+        },
+        260 => {
+            let (r, k, modifier, alias) = (l.mref(1), l.tk(2), l.n(3), l.tk(4))
+            let n = l.trait_alias(l.t.p7_nt(r.pos, alias), r, k)
+            l.t.set_child_opt(n, .Modifier, modifier)
+            let id = l.t.p7_ident(alias)
+            l.t.set_child(n, .Alias, id)
+            nd(n)
+        },
+        261 => {
+            let (r, k, modifier) = (l.mref(1), l.tk(2), l.n(3))
+            let n = l.trait_alias(join(r.pos, l.t.npos(modifier)), r, k)
+            l.t.set_child_opt(n, .Modifier, modifier)
+            nd(n)
+        },
+        262 => {
+            let m = l.tk(1)
+            .Ref(P7Ref { pos: l.t.p7_tok(m), method: .Some(l.t.p7_ident(m)) })
+        },
+        264 => {
+            let (class, dc, m) = (l.n(1), l.tk(2), l.tk(3))
+            .Ref(P7Ref { pos: l.t.p7_nt(l.t.npos(class), m), trait_: class, dc: .Some(dc), method: .Some(l.t.p7_ident(m)) })
+        },
+        268 => .L(l.t.p7_new_list([l.t.p7_ident(l.tk(1))])),
+        281 | 282 => {
+            let v = l.tk(1)
+            let var = l.t.p7_var(v)
+            if rule == 281 {
+                let n = l.t.node(.StmtProperty, l.t.p7_tok(v))
+                l.t.set_child(n, .Var, var)
+                return nd(n)
+            }
+            let (eq, expr) = (l.tk(2), l.n(3))
+            let n = l.t.node(.StmtProperty, l.t.p7_tn(v, l.t.npos(expr)))
+            l.t.set_child(n, .Var, var)
+            l.t.set_tok(n, .EqualTkn, eq)
+            l.t.set_child_opt(n, .Expr, expr)
+            nd(n)
+        },
+        285 | 286 => {
+            let (nm, eq, expr) = (l.tk(1), l.tk(2), l.n(3))
+            let name = l.t.p7_ident(nm)
+            let n = l.t.node(.StmtConstant, l.t.p7_tn(nm, l.t.npos(expr)))
+            l.t.set_child(n, .Name, name)
+            l.t.set_tok(n, .EqualTkn, eq)
+            l.t.set_child_opt(n, .Expr, expr)
+            nd(n)
+        },
+        287 => l.append(.Exprs),
+        288 => l.single(.StmtEcho, .Exprs),
+        294 => {
+            let k = l.tk(1)
+            let args = l.args(2)
+            let (ext, imp, oc, stmts, cc) = (l.n(3), l.n(4), l.tk(6), l.l(7), l.tk(8))
+            let n = l.t.node(.StmtClass, l.t.p7_toks(k, cc))
+            l.t.set_tok(n, .ClassTkn, k)
+            l.t.p7_args(n, args)
+            l.t.set_tok(n, .OpenCurlyBracketTkn, oc)
+            l.t.p7_kids(n, .Stmts, stmts)
+            l.t.set_tok(n, .CloseCurlyBracketTkn, cc)
+            l.class_head(n, ext, imp)
+            nd(n)
+        },
+        295 | 296 => {
+            let (k, class) = (l.tk(1), l.n(2))
+            let has_args = rule == 295 && l.v(3) is .Args(_)
+            let args = if has_args { l.args(3) } else { P7Args {} }
+            let pos = if has_args { l.t.p7_tn(k, args.pos) } else { l.t.p7_tn(k, l.t.npos(class)) }
+            let n = l.t.node(.ExprNew, pos)
+            l.t.set_tok(n, .NewTkn, k)
+            l.t.set_child_opt(n, .Class, class)
+            if has_args { l.t.p7_args(n, args) }
+            nd(n)
+        },
+        299 | 302 | 303 | 304 | 305 | 306 | 307 | 308 | 309 | 310 | 311 | 312 | 313 | 314 => nd(l.t.p7_assign(l.n(1), l.tk(2), l.n(3))),
+        300 => {
+            let (v, eq, amp, expr) = (l.n(1), l.tk(2), l.tk(3), l.n(4))
+            let n = l.t.node(.ExprAssignReference, join(l.t.npos(v), l.t.npos(expr)))
+            l.t.set_child_opt(n, .Var, v)
+            l.t.set_tok(n, .EqualTkn, eq)
+            l.t.set_tok(n, .AmpersandTkn, amp)
+            l.t.set_child_opt(n, .Expr, expr)
+            nd(n)
+        },
+        301 | 336 | 337 | 338 | 339 | 356 | 357 | 358 | 359 | 360 | 361 | 362 | 364 | 367 | 371 | 488 | 489 | 491 | 492 => nd(l.t.p7_prefix(l.tk(1), l.n(2))),
+        315 | 317 => nd(l.t.p7_post_inc_dec(l.n(1), l.tk(2))),
+        316 | 318 => nd(l.t.p7_pre_inc_dec(l.tk(1), l.n(2))),
+        349 => {
+            let (expr, k, class) = (l.n(1), l.tk(2), l.n(3))
+            let n = l.t.node(.ExprInstanceOf, join(l.t.npos(expr), l.t.npos(class)))
+            l.t.set_child_opt(n, .Expr, expr)
+            l.t.set_tok(n, .InstanceOfTkn, k)
+            l.t.set_child_opt(n, .Class, class)
+            nd(n)
+        },
+        350 | 394 | 428 | 431 => nd(l.t.p7_brackets(l.tk(1), l.n(2), l.tk(3))),
+        352 | 353 => {
+            let full = rule == 352
+            let at: u64 = if full { 4 } else { 3 }
+            let (cond, q, colon, f) = (l.n(1), l.tk(2), l.tk(at), l.n(at + 1))
+            let n = l.t.node(.ExprTernary, join(l.t.npos(cond), l.t.npos(f)))
+            l.t.set_child_opt(n, .Cond, cond)
+            l.t.set_tok(n, .QuestionTkn, q)
+            if full { l.t.set_child_opt(n, .IfTrue, l.n(3)) }
+            l.t.set_tok(n, .ColonTkn, colon)
+            l.t.set_child_opt(n, .IfFalse, f)
+            nd(n)
+        },
+        363 => nd(l.t.p7_exit(l.tk(1), l.n(2))),
+        366 => {
+            let (o, parts, c) = (l.tk(1), l.l(2), l.tk(3))
+            let n = l.t.node(.ExprShellExec, l.t.p7_toks(o, c))
+            l.t.set_tok(n, .OpenBacktickTkn, o)
+            l.t.p7_kids(n, .Parts, parts)
+            l.t.set_tok(n, .CloseBacktickTkn, c)
+            nd(n)
+        },
+        368 => {
+            let k = l.tk(1)
+            let n = l.t.node(.ExprYield, l.t.p7_tok(k))
+            l.t.set_tok(n, .YieldTkn, k)
+            nd(n)
+        },
+        369 | 370 => {
+            let keyed = rule == 370
+            let k = l.tk(1)
+            let v = l.n(if keyed { 4 } else { 2 })
+            let n = l.t.node(.ExprYield, l.t.p7_tn(k, l.t.npos(v)))
+            l.t.set_tok(n, .YieldTkn, k)
+            if keyed {
+                l.t.set_child_opt(n, .Key, l.n(2))
+                l.t.set_tok(n, .DoubleArrowTkn, l.tk(3))
+            }
+            l.t.set_child_opt(n, .Val, v)
+            nd(n)
+        },
+        373 => {
+            let (k, f) = (l.tk(1), l.n(2))
+            if f is .Some(c) {
+                let kind = l.t.kind(c)
+                if kind == .ExprClosure || kind == .ExprArrowFunction {
+                    l.t.set_pos(c, l.t.p7_tn(k, l.t.pos(c)))
+                    l.t.set_tok(c, .StaticTkn, k)
+                }
+            }
+            .N(f)
+        },
+        374 => {
+            let (k, amp, o, params, c, closure, ret, oc, stmts, cc) = (l.tk(1), l.ot(2), l.tk(4), l.s(5), l.tk(6), l.nn(7), l.ret(8), l.tk(9), l.l(10), l.tk(11))
+            l.t.set_pos(closure, l.t.p7_toks(k, cc))
+            l.t.set_tok(closure, .FunctionTkn, k)
+            l.t.set_tok_opt(closure, .AmpersandTkn, amp)
+            l.t.set_tok(closure, .OpenParenthesisTkn, o)
+            l.t.p7_sep(closure, .Params, .SeparatorTkns, params)
+            l.t.set_tok(closure, .CloseParenthesisTkn, c)
+            l.t.set_tok_opt(closure, .ColonTkn, ret.colon)
+            l.t.set_child_opt(closure, .ReturnType, ret.ty)
+            l.t.set_tok(closure, .OpenCurlyBracketTkn, oc)
+            l.t.p7_kids(closure, .Stmts, stmts)
+            l.t.set_tok(closure, .CloseCurlyBracketTkn, cc)
+            nd(closure)
+        },
+        375 => {
+            let (k, amp, o, params, c, ret, arrow, expr) = (l.tk(1), l.ot(2), l.tk(3), l.s(4), l.tk(5), l.ret(6), l.tk(8), l.n(9))
+            let n = l.t.node(.ExprArrowFunction, l.t.p7_tn(k, l.t.npos(expr)))
+            l.t.set_tok(n, .FnTkn, k)
+            l.t.set_tok_opt(n, .AmpersandTkn, amp)
+            l.t.set_tok(n, .OpenParenthesisTkn, o)
+            l.t.p7_sep(n, .Params, .SeparatorTkns, params)
+            l.t.set_tok(n, .CloseParenthesisTkn, c)
+            l.t.set_tok_opt(n, .ColonTkn, ret.colon)
+            l.t.set_child_opt(n, .ReturnType, ret.ty)
+            l.t.set_tok(n, .DoubleArrowTkn, arrow)
+            l.t.set_child_opt(n, .Expr, expr)
+            nd(n)
+        },
+        376 => .E,
+        379 => nd(l.t.node(.ExprClosure, .None)),
+        380 => {
+            let (k, o, uses, c) = (l.tk(1), l.tk(2), l.s(3), l.tk(4))
+            let n = l.t.node(.ExprClosure, .None)
+            l.t.set_tok(n, .UseTkn, k)
+            l.t.set_tok(n, .UseOpenParenthesisTkn, o)
+            l.t.p7_sep(n, .Uses, .UseSeparatorTkns, uses)
+            l.t.set_tok(n, .UseCloseParenthesisTkn, c)
+            nd(n)
+        },
+        383 => {
+            let v = l.tk(1)
+            let var = l.t.p7_var(v)
+            let n = l.t.node(.ExprClosureUse, l.t.p7_tok(v))
+            l.t.set_child(n, .Var, var)
+            nd(n)
+        },
+        384 => {
+            let (amp, v) = (l.tk(1), l.tk(2))
+            let var = l.t.p7_var(v)
+            let n = l.t.node(.ExprClosureUse, l.t.p7_toks(amp, v))
+            l.t.set_tok(n, .AmpersandTkn, amp)
+            l.t.set_child(n, .Var, var)
+            nd(n)
+        },
+        385 | 388 => nd(l.t.p7_function_call(l.n(1), l.args(2))),
+        386 | 387 => nd(l.t.p7_static_call(l.n(1), l.tk(2), l.member(3), l.args(4))),
+        396 => .L(l.t.p7_new_list([l.t.p7_encapsed_part(l.tk(1))])),
+        400 => nd(l.t.p7_array(.ExprArray, .Some(l.tk(1)), l.tk(2), l.s(3), l.tk(4))),
+        401 => nd(l.t.p7_array(.ExprArray, .None, l.tk(1), l.s(2), l.tk(3))),
+        402 | 482 => nd(l.t.p7_string(l.tk(1))),
+        403 => nd(l.t.p7_lnumber(l.tk(1))),
+        404 => nd(l.t.p7_dnumber(l.tk(1))),
+        405 | 406 | 407 | 408 | 409 | 410 | 411 | 412 => nd(l.t.p7_magic_const(l.tk(1))),
+        413 => {
+            let part = l.t.p7_encapsed_part(l.tk(2))
+            let parts = l.t.p7_new_list([part])
+            nd(l.t.p7_heredoc(l.tk(1), parts, l.tk(3)))
+        },
+        414 => nd(l.t.p7_heredoc(l.tk(1), P7_NIL, l.tk(2))),
+        415 => {
+            let (o, parts, c) = (l.tk(1), l.l(2), l.tk(3))
+            let n = l.t.node(.ScalarEncapsed, l.t.p7_toks(o, c))
+            l.t.set_tok(n, .OpenQuoteTkn, o)
+            l.t.p7_kids(n, .Parts, parts)
+            l.t.set_tok(n, .CloseQuoteTkn, c)
+            nd(n)
+        },
+        416 => nd(l.t.p7_heredoc(l.tk(1), l.l(2), l.tk(3))),
+        419 => {
+            let c = l.n(1)
+            let n = l.t.node(.ExprConstFetch, l.t.npos(c))
+            l.t.set_child_opt(n, .Const, c)
+            nd(n)
+        },
+        420 | 421 => nd(l.t.p7_class_const(l.n(1), l.tk(2), l.tk(3))),
+        434 | 435 | 436 | 448 | 449 => nd(l.t.p7_dim_fetch(l.n(1), l.tk(2), l.n(3), l.tk(4))),
+        437 => nd(l.t.p7_method_call(l.n(1), l.tk(2), l.member(3), l.args(4))),
+        441 | 450 => nd(l.t.p7_property_fetch(l.n(1), l.tk(2), l.member(3))),
+        442 | 475 | 485 => nd(l.t.p7_var(l.tk(1))),
+        443 => {
+            let (d, o, expr, c) = (l.tk(1), l.tk(2), l.n(3), l.tk(4))
+            let n = l.t.node(.ExprVariable, l.t.p7_toks(d, c))
+            l.t.set_tok(n, .DollarTkn, d)
+            l.t.set_tok(n, .OpenCurlyBracketTkn, o)
+            l.t.set_child_opt(n, .Name, expr)
+            l.t.set_tok(n, .CloseCurlyBracketTkn, c)
+            nd(n)
+        },
+        444 => {
+            let (d, v) = (l.tk(1), l.n(2))
+            let n = l.t.node(.ExprVariable, l.t.p7_tn(d, l.t.npos(v)))
+            l.t.set_tok(n, .DollarTkn, d)
+            l.t.set_child_opt(n, .Name, v)
+            nd(n)
+        },
+        445 | 446 | 451 | 452 => nd(l.t.p7_static_prop(l.n(1), l.tk(2), l.n(3))),
+        454 | 457 => {
+            let (o, expr, c) = (l.tk(1), l.n(2), l.tk(3))
+            .Br(P7Brackets { pos: l.t.p7_toks(o, c), open: o, child: expr, close: c })
+        },
+        459 => .Sep(l.t.p7_array_pair_list(l.s(1))),
+        460 => nd(l.t.node(.ExprArrayItem, .None)),
+        464 => {
+            let (key, arrow, v) = (l.n(1), l.tk(2), l.n(3))
+            l.item(join(l.t.npos(key), l.t.npos(v)), key, .Some(arrow), .None, .None, v)
+        },
+        465 => {
+            let v = l.n(1)
+            l.item(l.t.npos(v), .None, .None, .None, .None, v)
+        },
+        466 => {
+            let (key, arrow, amp, v) = (l.n(1), l.tk(2), l.tk(3), l.n(4))
+            l.item(join(l.t.npos(key), l.t.npos(v)), key, .Some(arrow), .Some(amp), .None, v)
+        },
+        467 => {
+            let (amp, v) = (l.tk(1), l.n(2))
+            l.item(l.t.p7_tn(amp, l.t.npos(v)), .None, .None, .Some(amp), .None, v)
+        },
+        468 => {
+            let (dots, v) = (l.tk(1), l.n(2))
+            l.item(l.t.p7_tn(dots, l.t.npos(v)), .None, .None, .None, .Some(dots), v)
+        },
+        469 => {
+            let (key, arrow, k, o, pairs, c) = (l.n(1), l.tk(2), l.tk(3), l.tk(4), l.s(5), l.tk(6))
+            let pos = l.t.p7_nt(l.t.npos(key), c)
+            let list = l.t.p7_array(.ExprList, .Some(k), o, pairs, c)
+            l.item(pos, key, .Some(arrow), .None, .None, .Some(list))
+        },
+        470 => {
+            let (k, o, pairs, c) = (l.tk(1), l.tk(2), l.s(3), l.tk(4))
+            let pos = l.t.p7_toks(k, c)
+            let list = l.t.p7_array(.ExprList, .Some(k), o, pairs, c)
+            l.item(pos, .None, .None, .None, .None, .Some(list))
+        },
+        471 => .L(l.t.p7_lpush(l.l(1), l.nn(2))),
+        472 => {
+            let parts = l.l(1)
+            let part = l.t.p7_encapsed_part(l.tk(2))
+            .L(l.t.p7_lpush(parts, part))
+        },
+        473 => .L(l.t.p7_new_list([l.nn(1)])),
+        474 => {
+            let part = l.t.p7_encapsed_part(l.tk(1))
+            .L(l.t.p7_new_list([part, l.nn(2)]))
+        },
+        476 => {
+            let (v, o, dim, c) = (l.tk(1), l.tk(2), l.n(3), l.tk(4))
+            let var = l.t.p7_var(v)
+            let n = l.t.node(.ExprArrayDimFetch, l.t.p7_toks(v, c))
+            l.t.set_child(n, .Var, var)
+            l.t.set_tok(n, .OpenBracketTkn, o)
+            l.t.set_child_opt(n, .Dim, dim)
+            l.t.set_tok(n, .CloseBracketTkn, c)
+            nd(n)
+        },
+        477 => {
+            let (v, arrow, p) = (l.tk(1), l.tk(2), l.tk(3))
+            let var = l.t.p7_var(v)
+            let prop = l.t.p7_ident(p)
+            let n = l.t.node(.ExprPropertyFetch, l.t.p7_toks(v, p))
+            l.t.set_child(n, .Var, var)
+            l.t.set_tok(n, .ObjectOperatorTkn, arrow)
+            l.t.set_child(n, .Prop, prop)
+            nd(n)
+        },
+        478 => {
+            let (o, expr, c) = (l.tk(1), l.n(2), l.tk(3))
+            let n = l.string_var(l.t.p7_toks(o, c), o, expr)
+            l.t.set_tok(n, .CloseCurlyBracketTkn, c)
+            nd(n)
+        },
+        479 => {
+            let (o, nm, c) = (l.tk(1), l.tk(2), l.tk(3))
+            let name = l.t.p7_ident(nm)
+            let n = l.string_var(l.t.p7_toks(o, c), o, .Some(name))
+            l.t.set_tok(n, .CloseCurlyBracketTkn, c)
+            nd(n)
+        },
+        480 => {
+            let (o, nm, os, dim, cs, c) = (l.tk(1), l.tk(2), l.tk(3), l.n(4), l.tk(5), l.tk(6))
+            let name = l.t.p7_ident(nm)
+            let n = l.string_var(l.t.p7_toks(o, os), o, .Some(name))
+            l.t.set_tok(n, .OpenSquareBracketTkn, os)
+            l.t.set_child_opt(n, .Dim, dim)
+            l.t.set_tok(n, .CloseSquareBracketTkn, cs)
+            l.t.set_tok(n, .CloseCurlyBracketTkn, c)
+            nd(n)
+        },
+        481 => {
+            let (o, v, c) = (l.tk(1), l.n(2), l.tk(3))
+            let n = l.t.node(.ScalarEncapsedStringBrackets, l.t.p7_toks(o, c))
+            l.t.set_tok(n, .OpenCurlyBracketTkn, o)
+            l.t.set_child_opt(n, .Var, v)
+            l.t.set_tok(n, .CloseCurlyBracketTkn, c)
+            nd(n)
+        },
+        483 => nd(l.t.p7_num_string(l.tk(1))),
+        484 => nd(l.t.p7_negative_num_string(l.tk(1), l.tk(2))),
+        486 => {
+            let (k, o, vars, comma, c) = (l.tk(1), l.tk(2), l.s(3), l.ot(4), l.tk(5))
+            if comma is .Some(x) { vars.seps = l.t.p7_lpush(vars.seps, x) }
+            let n = l.t.node(.ExprIsset, l.t.p7_toks(k, c))
+            l.t.set_tok(n, .IssetTkn, k)
+            l.t.set_tok(n, .OpenParenthesisTkn, o)
+            l.t.p7_sep(n, .Vars, .SeparatorTkns, vars)
+            l.t.set_tok(n, .CloseParenthesisTkn, c)
+            nd(n)
+        },
+        487 => l.paren_expr(.ExprEmpty, .EmptyTkn),
+        490 => l.paren_expr(.ExprEval, .EvalTkn),
+        _ => {
+            if rule >= 319 && rule <= 348 && rule != 336 && rule != 337 && rule != 338 && rule != 339 || rule == 354 {
+                return nd(l.t.p7_binary(l.n(1), l.tk(2), l.n(3)))
+            }
+            if l.vals.len() > l.base { l.vals[l.base] } else { .E }
+        },
+    }
+}

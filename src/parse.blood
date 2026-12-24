@@ -8,8 +8,9 @@ pub struct ParseResult {
     pub errors: Vec<ParseError>
 }
 
-/// Parse `src` with the grammar of `version`: PHP 5.0-5.6, or 8.0 and later.
+/// Parse `src` with the grammar of `version`: PHP 5.0-5.6, 7.0-7.4, or 8.0 and later.
 pub fn parse(move src: Vec<u8>, version: Version) -> ParseResult {
     if version.at_least(5, 0) && version.less_than(5, 7) { return php5_parse(move src, version) }
+    if version.at_least(7, 0) && version.less_than(7, 5) { return php7_parse(move src, version) }
     php8_parse(move src, version)
 }

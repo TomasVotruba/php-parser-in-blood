@@ -1,0 +1,3 @@
+version: 7.4
+error: 1 1 6 7 "WARNING: Unexpected character in input: '\x04' (ASCII=4)"
+error: 1 1 21 22 "WARNING: Unexpected character in input: '\x05' (ASCII=5)"
