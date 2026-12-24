@@ -19,7 +19,7 @@ Parsing the full Laravel framework (`src/` + Composer `vendor/`, 17944 files) on
 - The Blood binary is built with thin LTO and PGO trained on `tests/fixtures/php8` (`tools/build-release.sh`). The Rust one is a plain `cargo build --release`.
 - The Go benchmark runs with the GC disabled, which explains most of its memory.
 
-Blood scales better with cores. On a laptop (Ryzen AI 9 HX 370, `kimai/vendor`, 14910 files, best of 3):
+Blood scales better with cores. `bench/scaling.sh <dir>` times both on 1, 2, 4, ... cores, and CI runs it on its 4 cores. On a laptop (Ryzen AI 9 HX 370, `kimai/vendor`, 14910 files, best of 3):
 
 | Threads | Blood | Rust |
 |--:|--:|--:|

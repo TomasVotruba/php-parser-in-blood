@@ -47,3 +47,13 @@ jobs:
                     echo ""
                     bench/compare.sh laravel 5
                   } | tee -a "$GITHUB_STEP_SUMMARY"
+
+            - name: Scaling by cores (php-parser-in-blood vs php-parser-in-rust)
+              shell: bash
+              run: |
+                  {
+                    echo ""
+                    echo "## Scaling by cores"
+                    echo ""
+                    bench/scaling.sh laravel 3
+                  } | tee -a "$GITHUB_STEP_SUMMARY"
