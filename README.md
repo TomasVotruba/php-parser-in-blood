@@ -52,8 +52,7 @@ What keeps it fast:
 - the dumper (`src/dumper.blood`)
 - the PHP 5 parser (`src/php5_*.blood`) with its goyacc recognizer (tables in `src/gen/php5_tables.blood`), on the legacy mode of the lexer (`Lexer.legacy`)
 - the tree walks (`src/walk.blood`, child order in `src/gen/children.blood`), the namespace resolver (`src/nsresolver.blood`), the class registry (`src/classresolver.blood`), doc comments (`src/doccomment.blood`) and `typescope` (`src/typescope.blood`)
-
-Not ported yet: the printer and formatter of the Rust crate.
+- the printer, which writes a tree back as PHP source, and the formatter, which lays it out from scratch (`src/printer.blood`, `src/formatter.blood`)
 
 ## Walking a tree
 
@@ -81,6 +80,8 @@ blood build php_parser.main -o php_parser
 php_parser file.php                            # dump the tree, as PHP 8.4
 php_parser dump 8.3 out/ a.php b.php           # write out/<file>.dump and .meta, like the Go oracle
 php_parser bench ./laravel                     # parse every .php file and report the time
+php_parser print 8.4 a.php                     # print the tree back as PHP
+php_parser format 8.4 a.php                    # print it laid out from scratch
 ```
 
 For the fastest binary, build with thin LTO and PGO (needs the `llvm-profdata` of your Clang):

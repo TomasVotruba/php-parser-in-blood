@@ -1,0 +1,1053 @@
+/// Writes a tree back as PHP source, byte-identical to the Go printer.
+namespace php_parser
+
+/// Whether the output is in inline HTML or inside PHP code.
+@derive(Copy, Eq)
+pub enum PrinterState {
+    Html
+    Php
+}
+
+/// Prints nodes into `out`. Missing tokens are printed with their default text.
+pub struct Printer {
+    pub out: std.bytes.Bytes
+    pub state: PrinterState = .Html
+    /// Whether anything was written yet.
+    pub has_last: bool = false
+    /// Last byte of the last written chunk.
+    pub last_byte: u8 = 0
+    /// Whether the last written chunk ends with `?>` or `?>\n`.
+    pub last_closes_php: bool = false
+}
+
+pub fn Printer.new(state: PrinterState) -> Printer {
+    Printer { out: std.bytes.Bytes.with_capacity(1 << 12), state }
+}
+
+/// Print node `n` of `t`, starting in `state`.
+pub fn print(t: Tree, n: u32, state: PrinterState) -> std.bytes.Bytes {
+    let p = Printer.new(state)
+    p.print_node(t, n)
+    std.mem.take(mut p.out)
+}
+
+priv fn is_valid_var_name(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c >= 0x80
+}
+
+priv fn starts_with2(b: [u8], c0: u8, c1: u8) -> bool { b.len() >= 2 && b[0] == c0 && b[1] == c1 }
+
+priv fn ends_with2(b: [u8], c0: u8, c1: u8) -> bool {
+    let n = b.len()
+    n >= 2 && b[n - 2] == c0 && b[n - 1] == c1
+}
+
+pub fn Printer.set_last(mut p: Printer, content: [u8]) {
+    let n = content.len()
+    p.has_last = true
+    p.last_byte = content[n - 1]
+    p.last_closes_php = ends_with2(content, '?', '>') || (n >= 3 && content[n - 1] == '\n' && ends_with2(content[..n - 1], '?', '>'))
+}
+
+pub fn Printer.write(mut p: Printer, content: [u8]) {
+    if content.is_empty() { return }
+    if p.state == .Html {
+        // a shebang line can only open the very first line of a file; it is
+        // written as is and the printer stays in HTML until the open tag
+        if !p.has_last && starts_with2(content, '#', '!') {
+            p.set_last(content)
+            p.out.push_bytes(content)
+            return
+        }
+        if !starts_with2(content, '<', '?') { p.out.push_str("<?php ") }
+        p.state = .Php
+    }
+    if p.has_last && is_valid_var_name(p.last_byte) && is_valid_var_name(content[0]) { p.out.push_byte(' ') }
+    p.set_last(content)
+    p.out.push_bytes(content)
+}
+
+priv fn Printer.write_value(mut p: Printer, t: Tree, tok: Token) {
+    if tok.has_value { p.write(t.src[tok.value_start.to_u64()..tok.value_end.to_u64()]) }
+}
+
+/// Free-floating tokens of token `i`, then the token.
+pub fn Printer.token(mut p: Printer, t: Tree, i: u32) {
+    let tok = t.tokens[i.to_u64()]
+    if tok.has_ff {
+        for j in tok.ff_start.to_u64()..tok.ff_end.to_u64() { p.write_value(t, t.ff[j]) }
+    }
+    p.write_value(t, tok)
+}
+
+/// Token field `f`, or `default` when it is missing.
+pub fn Printer.t(mut p: Printer, t: Tree, n: u32, f: Field, default: [u8]) {
+    if t.tok_of(n, f) is .Some(i) { p.token(t, i) } else { p.write(default) }
+}
+
+/// Token field `f`, if set.
+pub fn Printer.t0(mut p: Printer, t: Tree, n: u32, f: Field) {
+    if t.tok_of(n, f) is .Some(i) { p.token(t, i) }
+}
+
+/// Token field `f`, or `default` when it is missing and `cond` holds.
+pub fn Printer.to_if(mut p: Printer, t: Tree, n: u32, f: Field, cond: bool, default: [u8]) {
+    if t.tok_of(n, f) is .Some(i) { p.token(t, i) } else if cond { p.write(default) }
+}
+
+/// Token field `f`, or the node's `Value` bytes when it is missing.
+pub fn Printer.tok_or_value(mut p: Printer, t: Tree, n: u32, f: Field) {
+    if t.tok_of(n, f) is .Some(i) {
+        p.token(t, i)
+        return
+    }
+    let s = t.find(n, .Value)
+    if s == NO_SLOT { return }
+    let x = t.slots[s.to_u64()]
+    if x.kind == .Bytes { p.write(t.src[x.a.to_u64()..x.b.to_u64()]) }
+}
+
+pub fn Printer.node(mut p: Printer, t: Tree, n: u32, f: Field) {
+    if t.child(n, f) is .Some(c) { p.print_node(t, c) }
+}
+
+pub fn Printer.list(mut p: Printer, t: Tree, n: u32, f: Field) {
+    let .Some(xs) = t.children(n, f) else { return }
+    for c in xs { p.print_node(t, c) }
+}
+
+/// Nodes of list `f` with the separator tokens of `seps` between them, `default` where one is missing.
+pub fn Printer.sep_list(mut p: Printer, t: Tree, n: u32, f: Field, seps: Field, default: [u8]) {
+    let .Some(xs) = t.children(n, f) else { return }
+    let ss = t.children(n, seps) ?? []
+    let len = xs.len()
+    for k in 0..len {
+        p.print_node(t, xs[k])
+        if k < ss.len() {
+            p.token(t, ss[k])
+        } else if k + 1 < len {
+            p.write(default)
+        }
+    }
+}
+
+/// Statement of an alternative-syntax block: a statement list prints
+/// without default braces when the colon token is set.
+pub fn Printer.alt_stmt(mut p: Printer, t: Tree, n: u32) {
+    if t.child(n, .Stmt) is .Some(c) && t.has(n, .ColonTkn) {
+        if t.kind(c) == .StmtStmtList {
+            p.t0(t, c, .OpenCurlyBracketTkn)
+            p.list(t, c, .Stmts)
+            p.t0(t, c, .CloseCurlyBracketTkn)
+            return
+        }
+    }
+    p.node(t, n, .Stmt)
+}
+
+pub fn Printer.prefix(mut p: Printer, t: Tree, n: u32, tok: Field, default: [u8], expr: Field) {
+    p.t(t, n, tok, default)
+    p.node(t, n, expr)
+}
+
+pub fn Printer.infix(mut p: Printer, t: Tree, n: u32, left: Field, tok: Field, default: [u8], right: Field) {
+    p.node(t, n, left)
+    p.t(t, n, tok, default)
+    p.node(t, n, right)
+}
+
+pub fn Printer.print_node(mut p: Printer, t: Tree, n: u32) {
+    match t.kind(n) {
+        .Root => {
+            p.list(t, n, .Stmts)
+            p.t0(t, n, .EndTkn)
+        },
+        .Nullable => {
+            p.prefix(t, n, .QuestionTkn, b"?", .Expr)
+        },
+        .Union => {
+            p.sep_list(t, n, .Types, .SeparatorTkns, b"|")
+        },
+        .Intersection => {
+            p.t0(t, n, .OpenParenthesisTkn)
+            p.sep_list(t, n, .Types, .SeparatorTkns, b"&")
+            p.t0(t, n, .CloseParenthesisTkn)
+        },
+        .Parameter => {
+            p.list(t, n, .AttrGroups)
+            p.list(t, n, .Modifiers)
+            p.node(t, n, .Type)
+            p.t0(t, n, .AmpersandTkn)
+            p.t0(t, n, .VariadicTkn)
+            p.node(t, n, .Var)
+            p.to_if(t, n, .EqualTkn, t.has(n, .DefaultValue), b"=")
+            p.node(t, n, .DefaultValue)
+            p.to_if(t, n, .OpenCurlyBracketTkn, t.has(n, .Hooks), b"{")
+            p.list(t, n, .Hooks)
+            p.to_if(t, n, .CloseCurlyBracketTkn, t.has(n, .Hooks), b"}")
+        },
+        .PropertyHook => {
+            p.list(t, n, .AttrGroups)
+            p.list(t, n, .Modifiers)
+            p.t0(t, n, .AmpersandTkn)
+            p.node(t, n, .Name)
+            p.to_if(t, n, .OpenParenthesisTkn, t.has(n, .Params), b"(")
+            p.sep_list(t, n, .Params, .SeparatorTkns, b",")
+            p.to_if(t, n, .CloseParenthesisTkn, t.has(n, .Params), b")")
+            p.to_if(t, n, .DoubleArrowTkn, t.has(n, .Expr), b"=>")
+            p.node(t, n, .Expr)
+            p.node(t, n, .Stmt)
+            if !t.has(n, .Stmt) { p.t(t, n, .SemiColonTkn, b";") }
+        },
+        .Identifier => {
+            p.tok_or_value(t, n, .IdentifierTkn)
+        },
+        .Argument => {
+            p.node(t, n, .Name)
+            p.to_if(t, n, .ColonTkn, t.has(n, .Name), b":")
+            p.t0(t, n, .VariadicTkn)
+            p.t0(t, n, .PlaceholderTkn)
+            p.t0(t, n, .AmpersandTkn)
+            p.node(t, n, .Expr)
+        },
+        .Attribute => {
+            p.node(t, n, .Name)
+            p.to_if(t, n, .OpenParenthesisTkn, t.has(n, .Args), b"(")
+            p.sep_list(t, n, .Args, .SeparatorTkns, b",")
+            p.to_if(t, n, .CloseParenthesisTkn, t.has(n, .Args), b")")
+        },
+        .AttributeGroup => {
+            p.t(t, n, .OpenAttributeTkn, b"#[")
+            p.sep_list(t, n, .Attrs, .SeparatorTkns, b",")
+            p.t(t, n, .CloseAttributeTkn, b"]")
+        },
+        .StmtBreak => {
+            p.prefix(t, n, .BreakTkn, b"break", .Expr)
+            p.t(t, n, .SemiColonTkn, b";")
+        },
+        .StmtCase => {
+            p.prefix(t, n, .CaseTkn, b"case", .Cond)
+            p.t(t, n, .CaseSeparatorTkn, b":")
+            p.list(t, n, .Stmts)
+        },
+        .StmtCatch => {
+            p.t(t, n, .CatchTkn, b"catch")
+            p.t(t, n, .OpenParenthesisTkn, b"(")
+            p.sep_list(t, n, .Types, .SeparatorTkns, b"|")
+            p.node(t, n, .Var)
+            p.t(t, n, .CloseParenthesisTkn, b")")
+            p.t(t, n, .OpenCurlyBracketTkn, b"{")
+            p.list(t, n, .Stmts)
+            p.t(t, n, .CloseCurlyBracketTkn, b"}")
+        },
+        .StmtClass => {
+            p.list(t, n, .AttrGroups)
+            p.list(t, n, .Modifiers)
+            p.t(t, n, .ClassTkn, b"class")
+            p.node(t, n, .Name)
+            p.to_if(t, n, .OpenParenthesisTkn, t.has(n, .Args), b"(")
+            p.sep_list(t, n, .Args, .SeparatorTkns, b",")
+            p.to_if(t, n, .CloseParenthesisTkn, t.has(n, .Args), b")")
+            p.to_if(t, n, .ExtendsTkn, t.has(n, .Extends), b"extends")
+            p.node(t, n, .Extends)
+            p.to_if(t, n, .ImplementsTkn, t.has(n, .Implements), b"implements")
+            p.sep_list(t, n, .Implements, .ImplementsSeparatorTkns, b",")
+            p.t(t, n, .OpenCurlyBracketTkn, b"{")
+            p.list(t, n, .Stmts)
+            p.t(t, n, .CloseCurlyBracketTkn, b"}")
+        },
+        .StmtClassConstList => {
+            p.list(t, n, .AttrGroups)
+            p.list(t, n, .Modifiers)
+            p.t(t, n, .ConstTkn, b"const")
+            p.node(t, n, .Type)
+            p.sep_list(t, n, .Consts, .SeparatorTkns, b",")
+            p.t(t, n, .SemiColonTkn, b";")
+        },
+        .StmtClassMethod => {
+            p.list(t, n, .AttrGroups)
+            p.list(t, n, .Modifiers)
+            p.t(t, n, .FunctionTkn, b"function")
+            p.t0(t, n, .AmpersandTkn)
+            p.node(t, n, .Name)
+            p.t(t, n, .OpenParenthesisTkn, b"(")
+            p.sep_list(t, n, .Params, .SeparatorTkns, b",")
+            p.t(t, n, .CloseParenthesisTkn, b")")
+            p.to_if(t, n, .ColonTkn, t.has(n, .ReturnType), b":")
+            p.node(t, n, .ReturnType)
+            p.node(t, n, .Stmt)
+        },
+        .StmtConstList => {
+            p.t(t, n, .ConstTkn, b"const")
+            p.sep_list(t, n, .Consts, .SeparatorTkns, b",")
+            p.t(t, n, .SemiColonTkn, b";")
+        },
+        .StmtConstant => {
+            p.infix(t, n, .Name, .EqualTkn, b"=", .Expr)
+        },
+        .StmtContinue => {
+            p.prefix(t, n, .ContinueTkn, b"continue", .Expr)
+            p.t(t, n, .SemiColonTkn, b";")
+        },
+        .StmtDeclare => {
+            p.t(t, n, .DeclareTkn, b"declare")
+            p.t(t, n, .OpenParenthesisTkn, b"(")
+            p.sep_list(t, n, .Consts, .SeparatorTkns, b",")
+            p.t(t, n, .CloseParenthesisTkn, b")")
+            p.t0(t, n, .ColonTkn)
+            p.alt_stmt(t, n)
+            p.to_if(t, n, .EndDeclareTkn, t.has(n, .ColonTkn), b"enddeclare")
+            p.to_if(t, n, .SemiColonTkn, t.has(n, .ColonTkn), b";")
+        },
+        .StmtDefault => {
+            p.t(t, n, .DefaultTkn, b"default")
+            p.t(t, n, .CaseSeparatorTkn, b":")
+            p.list(t, n, .Stmts)
+        },
+        .StmtDo => {
+            p.prefix(t, n, .DoTkn, b"do", .Stmt)
+            p.t(t, n, .WhileTkn, b"while")
+            p.t(t, n, .OpenParenthesisTkn, b"(")
+            p.node(t, n, .Cond)
+            p.t(t, n, .CloseParenthesisTkn, b")")
+            p.t(t, n, .SemiColonTkn, b";")
+        },
+        .StmtEcho => {
+            p.t(t, n, .EchoTkn, b"echo")
+            p.sep_list(t, n, .Exprs, .SeparatorTkns, b",")
+            p.t(t, n, .SemiColonTkn, b";")
+        },
+        .StmtElse => {
+            p.t(t, n, .ElseTkn, b"else")
+            p.t0(t, n, .ColonTkn)
+            p.alt_stmt(t, n)
+        },
+        .StmtElseIf => {
+            p.t(t, n, .ElseIfTkn, b"elseif")
+            p.t(t, n, .OpenParenthesisTkn, b"(")
+            p.node(t, n, .Cond)
+            p.t(t, n, .CloseParenthesisTkn, b")")
+            p.t0(t, n, .ColonTkn)
+            p.alt_stmt(t, n)
+        },
+        .StmtExpression => {
+            p.node(t, n, .Expr)
+            p.t(t, n, .SemiColonTkn, b";")
+        },
+        .StmtFinally => {
+            p.t(t, n, .FinallyTkn, b"finally")
+            p.t(t, n, .OpenCurlyBracketTkn, b"{")
+            p.list(t, n, .Stmts)
+            p.t(t, n, .CloseCurlyBracketTkn, b"}")
+        },
+        .StmtFor => {
+            p.t(t, n, .ForTkn, b"for")
+            p.t(t, n, .OpenParenthesisTkn, b"(")
+            p.sep_list(t, n, .Init, .InitSeparatorTkns, b",")
+            p.t(t, n, .InitSemiColonTkn, b";")
+            p.sep_list(t, n, .Cond, .CondSeparatorTkns, b",")
+            p.t(t, n, .CondSemiColonTkn, b";")
+            p.sep_list(t, n, .Loop, .LoopSeparatorTkns, b",")
+            p.t(t, n, .CloseParenthesisTkn, b")")
+            p.t0(t, n, .ColonTkn)
+            p.alt_stmt(t, n)
+            p.to_if(t, n, .EndForTkn, t.has(n, .ColonTkn), b"endfor")
+            p.to_if(t, n, .SemiColonTkn, t.has(n, .ColonTkn), b";")
+        },
+        .StmtForeach => {
+            p.t(t, n, .ForeachTkn, b"foreach")
+            p.t(t, n, .OpenParenthesisTkn, b"(")
+            p.node(t, n, .Expr)
+            p.t(t, n, .AsTkn, b"as")
+            p.node(t, n, .Key)
+            p.to_if(t, n, .DoubleArrowTkn, t.has(n, .Key), b"=>")
+            p.t0(t, n, .AmpersandTkn)
+            p.node(t, n, .Var)
+            p.t(t, n, .CloseParenthesisTkn, b")")
+            p.t0(t, n, .ColonTkn)
+            p.alt_stmt(t, n)
+            p.to_if(t, n, .EndForeachTkn, t.has(n, .ColonTkn), b"endforeach")
+            p.to_if(t, n, .SemiColonTkn, t.has(n, .ColonTkn), b";")
+        },
+        .StmtFunction => {
+            p.list(t, n, .AttrGroups)
+            p.t(t, n, .FunctionTkn, b"function")
+            p.t0(t, n, .AmpersandTkn)
+            p.node(t, n, .Name)
+            p.t(t, n, .OpenParenthesisTkn, b"(")
+            p.sep_list(t, n, .Params, .SeparatorTkns, b",")
+            p.t(t, n, .CloseParenthesisTkn, b")")
+            p.to_if(t, n, .ColonTkn, t.has(n, .ReturnType), b":")
+            p.node(t, n, .ReturnType)
+            p.t(t, n, .OpenCurlyBracketTkn, b"{")
+            p.list(t, n, .Stmts)
+            p.t(t, n, .CloseCurlyBracketTkn, b"}")
+        },
+        .StmtGlobal => {
+            p.t(t, n, .GlobalTkn, b"global")
+            p.sep_list(t, n, .Vars, .SeparatorTkns, b",")
+            p.t(t, n, .SemiColonTkn, b";")
+        },
+        .StmtGoto => {
+            p.prefix(t, n, .GotoTkn, b"goto", .Label)
+            p.t(t, n, .SemiColonTkn, b";")
+        },
+        .StmtHaltCompiler => {
+            p.t(t, n, .HaltCompilerTkn, b"__halt_compiler")
+            p.t(t, n, .OpenParenthesisTkn, b"(")
+            p.t(t, n, .CloseParenthesisTkn, b")")
+            p.t(t, n, .SemiColonTkn, b";")
+        },
+        .StmtIf => {
+            p.t(t, n, .IfTkn, b"if")
+            p.t(t, n, .OpenParenthesisTkn, b"(")
+            p.node(t, n, .Cond)
+            p.t(t, n, .CloseParenthesisTkn, b")")
+            p.t0(t, n, .ColonTkn)
+            p.alt_stmt(t, n)
+            p.list(t, n, .ElseIf)
+            p.node(t, n, .Else)
+            p.to_if(t, n, .EndIfTkn, t.has(n, .ColonTkn), b"endif")
+            p.to_if(t, n, .SemiColonTkn, t.has(n, .ColonTkn), b";")
+        },
+        .StmtInlineHtml => {
+            // only open PHP code needs closing: not the start of a file, nor HTML
+            if p.state == .Php && p.has_last && !p.last_closes_php { p.write(b"?>") }
+            // the HTML itself is written as is, without an open tag
+            p.state = .Php
+            p.tok_or_value(t, n, .InlineHtmlTkn)
+            p.state = .Html
+        },
+        .StmtEnum => {
+            p.list(t, n, .AttrGroups)
+            p.t(t, n, .EnumTkn, b"enum")
+            p.node(t, n, .Name)
+            p.to_if(t, n, .ColonTkn, t.has(n, .Type), b":")
+            p.node(t, n, .Type)
+            p.to_if(t, n, .ImplementsTkn, t.has(n, .Implements), b"implements")
+            p.sep_list(t, n, .Implements, .ImplementsSeparatorTkns, b",")
+            p.t(t, n, .OpenCurlyBracketTkn, b"{")
+            p.list(t, n, .Stmts)
+            p.t(t, n, .CloseCurlyBracketTkn, b"}")
+        },
+        .StmtEnumCase => {
+            p.list(t, n, .AttrGroups)
+            p.prefix(t, n, .CaseTkn, b"case", .Name)
+            p.to_if(t, n, .EqualTkn, t.has(n, .Expr), b"=")
+            p.node(t, n, .Expr)
+            p.t(t, n, .SemiColonTkn, b";")
+        },
+        .StmtInterface => {
+            p.list(t, n, .AttrGroups)
+            p.prefix(t, n, .InterfaceTkn, b"interface", .Name)
+            p.to_if(t, n, .ExtendsTkn, t.has(n, .Extends), b"extends")
+            p.sep_list(t, n, .Extends, .ExtendsSeparatorTkns, b",")
+            p.t(t, n, .OpenCurlyBracketTkn, b"{")
+            p.list(t, n, .Stmts)
+            p.t(t, n, .CloseCurlyBracketTkn, b"}")
+        },
+        .StmtLabel => {
+            p.node(t, n, .Name)
+            p.t(t, n, .ColonTkn, b":")
+        },
+        .StmtNamespace => {
+            p.prefix(t, n, .NsTkn, b"namespace", .Name)
+            p.to_if(t, n, .OpenCurlyBracketTkn, t.has(n, .Stmts), b"{")
+            p.list(t, n, .Stmts)
+            p.to_if(t, n, .CloseCurlyBracketTkn, t.has(n, .Stmts), b"}")
+            p.to_if(t, n, .SemiColonTkn, !t.has(n, .Stmts), b";")
+        },
+        .StmtNop => {
+            p.t(t, n, .SemiColonTkn, b";")
+        },
+        .StmtProperty => {
+            p.node(t, n, .Var)
+            p.to_if(t, n, .EqualTkn, t.has(n, .Expr), b"=")
+            p.node(t, n, .Expr)
+        },
+        .StmtPropertyList => {
+            p.list(t, n, .AttrGroups)
+            p.list(t, n, .Modifiers)
+            p.node(t, n, .Type)
+            p.sep_list(t, n, .Props, .SeparatorTkns, b",")
+            p.to_if(t, n, .OpenCurlyBracketTkn, t.has(n, .Hooks), b"{")
+            p.list(t, n, .Hooks)
+            p.to_if(t, n, .CloseCurlyBracketTkn, t.has(n, .Hooks), b"}")
+            p.to_if(t, n, .SemiColonTkn, !t.has(n, .Hooks), b";")
+        },
+        .StmtReturn => {
+            p.prefix(t, n, .ReturnTkn, b"return", .Expr)
+            p.t(t, n, .SemiColonTkn, b";")
+        },
+        .StmtStatic => {
+            p.t(t, n, .StaticTkn, b"static")
+            p.sep_list(t, n, .Vars, .SeparatorTkns, b",")
+            p.t(t, n, .SemiColonTkn, b";")
+        },
+        .StmtStaticVar => {
+            p.node(t, n, .Var)
+            p.to_if(t, n, .EqualTkn, t.has(n, .Expr), b"=")
+            p.node(t, n, .Expr)
+        },
+        .StmtStmtList => {
+            p.t(t, n, .OpenCurlyBracketTkn, b"{")
+            p.list(t, n, .Stmts)
+            p.t(t, n, .CloseCurlyBracketTkn, b"}")
+        },
+        .StmtSwitch => {
+            p.t(t, n, .SwitchTkn, b"switch")
+            p.t(t, n, .OpenParenthesisTkn, b"(")
+            p.node(t, n, .Cond)
+            p.t(t, n, .CloseParenthesisTkn, b")")
+            p.t0(t, n, .ColonTkn)
+            p.to_if(t, n, .OpenCurlyBracketTkn, !t.has(n, .ColonTkn), b"{")
+            p.t0(t, n, .CaseSeparatorTkn)
+            p.list(t, n, .Cases)
+            p.to_if(t, n, .CloseCurlyBracketTkn, !t.has(n, .ColonTkn), b"}")
+            p.to_if(t, n, .EndSwitchTkn, t.has(n, .ColonTkn), b"endswitch")
+            p.to_if(t, n, .SemiColonTkn, t.has(n, .ColonTkn), b";")
+        },
+        .StmtThrow => {
+            p.prefix(t, n, .ThrowTkn, b"throw", .Expr)
+            p.t(t, n, .SemiColonTkn, b";")
+        },
+        .StmtTrait => {
+            p.list(t, n, .AttrGroups)
+            p.prefix(t, n, .TraitTkn, b"trait", .Name)
+            p.t(t, n, .OpenCurlyBracketTkn, b"{")
+            p.list(t, n, .Stmts)
+            p.t(t, n, .CloseCurlyBracketTkn, b"}")
+        },
+        .StmtTraitUse => {
+            p.t(t, n, .UseTkn, b"use")
+            p.sep_list(t, n, .Traits, .SeparatorTkns, b",")
+            p.to_if(t, n, .OpenCurlyBracketTkn, t.has(n, .Adaptations), b"{")
+            p.list(t, n, .Adaptations)
+            p.to_if(t, n, .CloseCurlyBracketTkn, t.has(n, .Adaptations), b"}")
+            p.to_if(t, n, .SemiColonTkn, !t.has(n, .OpenCurlyBracketTkn) && !t.has(n, .Adaptations), b";")
+        },
+        .StmtTraitUseAlias => {
+            p.node(t, n, .Trait)
+            p.to_if(t, n, .DoubleColonTkn, t.has(n, .Trait), b"::")
+            p.node(t, n, .Method)
+            p.t(t, n, .AsTkn, b"as")
+            p.node(t, n, .Modifier)
+            p.node(t, n, .Alias)
+            p.t(t, n, .SemiColonTkn, b";")
+        },
+        .StmtTraitUsePrecedence => {
+            p.node(t, n, .Trait)
+            p.to_if(t, n, .DoubleColonTkn, t.has(n, .Trait), b"::")
+            p.node(t, n, .Method)
+            p.t(t, n, .InsteadofTkn, b"insteadof")
+            p.sep_list(t, n, .Insteadof, .SeparatorTkns, b",")
+            p.t(t, n, .SemiColonTkn, b";")
+        },
+        .StmtTry => {
+            p.t(t, n, .TryTkn, b"try")
+            p.t(t, n, .OpenCurlyBracketTkn, b"{")
+            p.list(t, n, .Stmts)
+            p.t(t, n, .CloseCurlyBracketTkn, b"}")
+            p.list(t, n, .Catches)
+            p.node(t, n, .Finally)
+        },
+        .StmtUnset => {
+            p.t(t, n, .UnsetTkn, b"unset")
+            p.t(t, n, .OpenParenthesisTkn, b"(")
+            p.sep_list(t, n, .Vars, .SeparatorTkns, b",")
+            p.t(t, n, .CloseParenthesisTkn, b")")
+            p.t(t, n, .SemiColonTkn, b";")
+        },
+        .StmtUseList => {
+            p.prefix(t, n, .UseTkn, b"use", .Type)
+            p.sep_list(t, n, .Uses, .SeparatorTkns, b",")
+            p.t(t, n, .SemiColonTkn, b";")
+        },
+        .StmtGroupUseList => {
+            p.prefix(t, n, .UseTkn, b"use", .Type)
+            p.t0(t, n, .LeadingNsSeparatorTkn)
+            p.node(t, n, .Prefix)
+            p.t(t, n, .NsSeparatorTkn, b"\\")
+            p.t(t, n, .OpenCurlyBracketTkn, b"{")
+            p.sep_list(t, n, .Uses, .SeparatorTkns, b",")
+            p.t(t, n, .CloseCurlyBracketTkn, b"}")
+            p.t(t, n, .SemiColonTkn, b";")
+        },
+        .StmtUse => {
+            p.node(t, n, .Type)
+            p.t0(t, n, .NsSeparatorTkn)
+            p.node(t, n, .Uses)
+            p.to_if(t, n, .AsTkn, t.has(n, .Alias), b"as")
+            p.node(t, n, .Alias)
+        },
+        .StmtWhile => {
+            p.t(t, n, .WhileTkn, b"while")
+            p.t(t, n, .OpenParenthesisTkn, b"(")
+            p.node(t, n, .Cond)
+            p.t(t, n, .CloseParenthesisTkn, b")")
+            p.t0(t, n, .ColonTkn)
+            p.alt_stmt(t, n)
+            p.to_if(t, n, .EndWhileTkn, t.has(n, .ColonTkn), b"endwhile")
+            p.to_if(t, n, .SemiColonTkn, t.has(n, .ColonTkn), b";")
+        },
+        .ExprArray => {
+            let long = t.has(n, .ArrayTkn)
+            p.t0(t, n, .ArrayTkn)
+            if long { p.t(t, n, .OpenBracketTkn, b"(") } else { p.t(t, n, .OpenBracketTkn, b"[") }
+            p.sep_list(t, n, .Items, .SeparatorTkns, b",")
+            if long { p.t(t, n, .CloseBracketTkn, b")") } else { p.t(t, n, .CloseBracketTkn, b"]") }
+        },
+        .ExprArrayDimFetch => {
+            p.node(t, n, .Var)
+            p.t(t, n, .OpenBracketTkn, b"[")
+            p.node(t, n, .Dim)
+            p.t(t, n, .CloseBracketTkn, b"]")
+        },
+        .ExprArrayItem => {
+            p.t0(t, n, .EllipsisTkn)
+            p.node(t, n, .Key)
+            p.to_if(t, n, .DoubleArrowTkn, t.has(n, .Key), b"=>")
+            p.t0(t, n, .AmpersandTkn)
+            p.node(t, n, .Val)
+        },
+        .ExprArrowFunction => {
+            p.list(t, n, .AttrGroups)
+            p.t0(t, n, .StaticTkn)
+            p.t(t, n, .FnTkn, b"fn")
+            p.t0(t, n, .AmpersandTkn)
+            p.t(t, n, .OpenParenthesisTkn, b"(")
+            p.sep_list(t, n, .Params, .SeparatorTkns, b",")
+            p.t(t, n, .CloseParenthesisTkn, b")")
+            p.to_if(t, n, .ColonTkn, t.has(n, .ReturnType), b":")
+            p.node(t, n, .ReturnType)
+            p.t(t, n, .DoubleArrowTkn, b"=>")
+            p.node(t, n, .Expr)
+        },
+        .ExprBitwiseNot => {
+            p.prefix(t, n, .TildaTkn, b"~", .Expr)
+        },
+        .ExprBooleanNot => {
+            p.prefix(t, n, .ExclamationTkn, b"!", .Expr)
+        },
+        .ExprBrackets => {
+            p.t0(t, n, .OpenParenthesisTkn)
+            p.node(t, n, .Expr)
+            p.t0(t, n, .CloseParenthesisTkn)
+        },
+        .ExprClassConstFetch => {
+            p.node(t, n, .Class)
+            p.t(t, n, .DoubleColonTkn, b"::")
+            p.t0(t, n, .OpenCurlyBracketTkn)
+            p.node(t, n, .Const)
+            p.t0(t, n, .CloseCurlyBracketTkn)
+        },
+        .ExprClone => {
+            p.prefix(t, n, .CloneTkn, b"clone", .Expr)
+        },
+        .ExprThrow => {
+            p.prefix(t, n, .ThrowTkn, b"throw", .Expr)
+        },
+        .ExprClosure => {
+            p.list(t, n, .AttrGroups)
+            p.t0(t, n, .StaticTkn)
+            p.t(t, n, .FunctionTkn, b"function")
+            p.t0(t, n, .AmpersandTkn)
+            p.t(t, n, .OpenParenthesisTkn, b"(")
+            p.sep_list(t, n, .Params, .SeparatorTkns, b",")
+            p.t(t, n, .CloseParenthesisTkn, b")")
+            p.to_if(t, n, .UseTkn, t.has(n, .Uses), b"use")
+            p.to_if(t, n, .UseOpenParenthesisTkn, t.has(n, .Uses), b"(")
+            p.sep_list(t, n, .Uses, .UseSeparatorTkns, b",")
+            p.to_if(t, n, .UseCloseParenthesisTkn, t.has(n, .Uses), b")")
+            p.to_if(t, n, .ColonTkn, t.has(n, .ReturnType), b":")
+            p.node(t, n, .ReturnType)
+            p.t(t, n, .OpenCurlyBracketTkn, b"{")
+            p.list(t, n, .Stmts)
+            p.t(t, n, .CloseCurlyBracketTkn, b"}")
+        },
+        .ExprClosureUse => {
+            p.t0(t, n, .AmpersandTkn)
+            p.node(t, n, .Var)
+        },
+        .ExprConstFetch => {
+            p.node(t, n, .Const)
+        },
+        .ExprEmpty => {
+            p.t(t, n, .EmptyTkn, b"empty")
+            p.t(t, n, .OpenParenthesisTkn, b"(")
+            p.node(t, n, .Expr)
+            p.t(t, n, .CloseParenthesisTkn, b")")
+        },
+        .ExprErrorSuppress => {
+            p.prefix(t, n, .AtTkn, b"@", .Expr)
+        },
+        .ExprEval => {
+            p.t(t, n, .EvalTkn, b"eval")
+            p.t(t, n, .OpenParenthesisTkn, b"(")
+            p.node(t, n, .Expr)
+            p.t(t, n, .CloseParenthesisTkn, b")")
+        },
+        .ExprExit => {
+            p.t(t, n, .ExitTkn, b"exit")
+            p.t0(t, n, .OpenParenthesisTkn)
+            p.node(t, n, .Expr)
+            p.to_if(t, n, .CloseParenthesisTkn, t.has(n, .OpenParenthesisTkn), b")")
+        },
+        .ExprFunctionCall => {
+            p.node(t, n, .Function)
+            p.t(t, n, .OpenParenthesisTkn, b"(")
+            p.sep_list(t, n, .Args, .SeparatorTkns, b",")
+            p.t(t, n, .CloseParenthesisTkn, b")")
+        },
+        .ExprInclude => {
+            p.prefix(t, n, .IncludeOnceTkn, b"include", .Expr)
+        },
+        .ExprIncludeOnce => {
+            p.prefix(t, n, .IncludeOnceTkn, b"include_once", .Expr)
+        },
+        .ExprInstanceOf => {
+            p.infix(t, n, .Expr, .InstanceOfTkn, b"instanceof", .Class)
+        },
+        .ExprIsset => {
+            p.t(t, n, .IssetTkn, b"isset")
+            p.t(t, n, .OpenParenthesisTkn, b"(")
+            p.sep_list(t, n, .Vars, .SeparatorTkns, b",")
+            p.t(t, n, .CloseParenthesisTkn, b")")
+        },
+        .ExprList => {
+            p.to_if(t, n, .ListTkn, !t.has(n, .OpenBracketTkn), b"list")
+            p.t(t, n, .OpenBracketTkn, b"(")
+            p.sep_list(t, n, .Items, .SeparatorTkns, b",")
+            p.t(t, n, .CloseBracketTkn, b")")
+        },
+        .ExprMethodCall => {
+            p.node(t, n, .Var)
+            p.t(t, n, .ObjectOperatorTkn, b"->")
+            p.t0(t, n, .OpenCurlyBracketTkn)
+            p.node(t, n, .Method)
+            p.t0(t, n, .CloseCurlyBracketTkn)
+            p.t(t, n, .OpenParenthesisTkn, b"(")
+            p.sep_list(t, n, .Args, .SeparatorTkns, b",")
+            p.t(t, n, .CloseParenthesisTkn, b")")
+        },
+        .ExprNullsafeMethodCall => {
+            p.node(t, n, .Var)
+            p.t(t, n, .ObjectOperatorTkn, b"?->")
+            p.t0(t, n, .OpenCurlyBracketTkn)
+            p.node(t, n, .Method)
+            p.t0(t, n, .CloseCurlyBracketTkn)
+            p.t(t, n, .OpenParenthesisTkn, b"(")
+            p.sep_list(t, n, .Args, .SeparatorTkns, b",")
+            p.t(t, n, .CloseParenthesisTkn, b")")
+        },
+        .ExprNullsafePropertyFetch => {
+            p.node(t, n, .Var)
+            p.t(t, n, .ObjectOperatorTkn, b"?->")
+            p.t0(t, n, .OpenCurlyBracketTkn)
+            p.node(t, n, .Prop)
+            p.t0(t, n, .CloseCurlyBracketTkn)
+        },
+        .ExprNew => {
+            p.prefix(t, n, .NewTkn, b"new", .Class)
+            p.to_if(t, n, .OpenParenthesisTkn, t.has(n, .Args), b"(")
+            p.sep_list(t, n, .Args, .SeparatorTkns, b",")
+            p.to_if(t, n, .CloseParenthesisTkn, t.has(n, .Args), b")")
+        },
+        .ExprPostDec => {
+            p.node(t, n, .Var)
+            p.t(t, n, .DecTkn, b"--")
+        },
+        .ExprPostInc => {
+            p.node(t, n, .Var)
+            p.t(t, n, .IncTkn, b"++")
+        },
+        .ExprPreDec => {
+            p.prefix(t, n, .DecTkn, b"--", .Var)
+        },
+        .ExprPreInc => {
+            p.prefix(t, n, .IncTkn, b"++", .Var)
+        },
+        .ExprPrint => {
+            p.prefix(t, n, .PrintTkn, b"print", .Expr)
+        },
+        .ExprPropertyFetch => {
+            p.node(t, n, .Var)
+            p.t(t, n, .ObjectOperatorTkn, b"->")
+            p.t0(t, n, .OpenCurlyBracketTkn)
+            p.node(t, n, .Prop)
+            p.t0(t, n, .CloseCurlyBracketTkn)
+        },
+        .ExprRequire => {
+            p.prefix(t, n, .RequireTkn, b"require", .Expr)
+        },
+        .ExprRequireOnce => {
+            p.prefix(t, n, .RequireOnceTkn, b"require_once", .Expr)
+        },
+        .ExprShellExec => {
+            p.t(t, n, .OpenBacktickTkn, b"`")
+            p.list(t, n, .Parts)
+            p.t(t, n, .CloseBacktickTkn, b"`")
+        },
+        .ExprStaticCall => {
+            p.node(t, n, .Class)
+            p.t(t, n, .DoubleColonTkn, b"::")
+            p.t0(t, n, .OpenCurlyBracketTkn)
+            p.node(t, n, .Call)
+            p.t0(t, n, .CloseCurlyBracketTkn)
+            p.to_if(t, n, .OpenParenthesisTkn, t.has(n, .Args), b"(")
+            p.sep_list(t, n, .Args, .SeparatorTkns, b",")
+            p.to_if(t, n, .CloseParenthesisTkn, t.has(n, .Args), b")")
+        },
+        .ExprStaticPropertyFetch => {
+            p.infix(t, n, .Class, .DoubleColonTkn, b"::", .Prop)
+        },
+        .ExprTernary => {
+            p.infix(t, n, .Cond, .QuestionTkn, b"?", .IfTrue)
+            p.t(t, n, .ColonTkn, b":")
+            p.node(t, n, .IfFalse)
+        },
+        .ExprMatch => {
+            p.t(t, n, .MatchTkn, b"match")
+            p.t(t, n, .OpenParenthesisTkn, b"(")
+            p.node(t, n, .Expr)
+            p.t(t, n, .CloseParenthesisTkn, b")")
+            p.t(t, n, .OpenCurlyBracketTkn, b"{")
+            p.sep_list(t, n, .Arms, .SeparatorTkns, b",")
+            p.t(t, n, .CloseCurlyBracketTkn, b"}")
+        },
+        .MatchArm => {
+            p.to_if(t, n, .DefaultTkn, !t.has(n, .Exprs), b"default")
+            p.sep_list(t, n, .Exprs, .SeparatorTkns, b",")
+            p.t(t, n, .DoubleArrowTkn, b"=>")
+            p.node(t, n, .ReturnExpr)
+        },
+        .ExprUnaryMinus => {
+            p.prefix(t, n, .MinusTkn, b"-", .Expr)
+        },
+        .ExprUnaryPlus => {
+            p.prefix(t, n, .PlusTkn, b"+", .Expr)
+        },
+        .ExprVariable => {
+            p.t0(t, n, .DollarTkn)
+            p.t0(t, n, .OpenCurlyBracketTkn)
+            p.node(t, n, .Name)
+            p.t0(t, n, .CloseCurlyBracketTkn)
+        },
+        .ExprYield => {
+            p.prefix(t, n, .YieldTkn, b"yield", .Key)
+            p.to_if(t, n, .DoubleArrowTkn, t.has(n, .Key), b"=>")
+            p.node(t, n, .Val)
+        },
+        .ExprYieldFrom => {
+            p.prefix(t, n, .YieldFromTkn, b"yield from", .Expr)
+        },
+        .ExprAssign => {
+            p.infix(t, n, .Var, .EqualTkn, b"=", .Expr)
+        },
+        .ExprAssignReference => {
+            p.node(t, n, .Var)
+            p.t(t, n, .EqualTkn, b"=")
+            p.t(t, n, .AmpersandTkn, b"&")
+            p.node(t, n, .Expr)
+        },
+        .ExprAssignBitwiseAnd => {
+            p.infix(t, n, .Var, .EqualTkn, b"&=", .Expr)
+        },
+        .ExprAssignBitwiseOr => {
+            p.infix(t, n, .Var, .EqualTkn, b"|=", .Expr)
+        },
+        .ExprAssignBitwiseXor => {
+            p.infix(t, n, .Var, .EqualTkn, b"^=", .Expr)
+        },
+        .ExprAssignCoalesce => {
+            p.infix(t, n, .Var, .EqualTkn, b"??=", .Expr)
+        },
+        .ExprAssignConcat => {
+            p.infix(t, n, .Var, .EqualTkn, b".=", .Expr)
+        },
+        .ExprAssignDiv => {
+            p.infix(t, n, .Var, .EqualTkn, b"/=", .Expr)
+        },
+        .ExprAssignMinus => {
+            p.infix(t, n, .Var, .EqualTkn, b"-=", .Expr)
+        },
+        .ExprAssignMod => {
+            p.infix(t, n, .Var, .EqualTkn, b"%=", .Expr)
+        },
+        .ExprAssignMul => {
+            p.infix(t, n, .Var, .EqualTkn, b"*=", .Expr)
+        },
+        .ExprAssignPlus => {
+            p.infix(t, n, .Var, .EqualTkn, b"+=", .Expr)
+        },
+        .ExprAssignPow => {
+            p.infix(t, n, .Var, .EqualTkn, b"**=", .Expr)
+        },
+        .ExprAssignShiftLeft => {
+            p.infix(t, n, .Var, .EqualTkn, b"<<=", .Expr)
+        },
+        .ExprAssignShiftRight => {
+            p.infix(t, n, .Var, .EqualTkn, b">>=", .Expr)
+        },
+        .ExprBinaryBitwiseAnd => {
+            p.infix(t, n, .Left, .OpTkn, b"&", .Right)
+        },
+        .ExprBinaryBitwiseOr => {
+            p.infix(t, n, .Left, .OpTkn, b"|", .Right)
+        },
+        .ExprBinaryBitwiseXor => {
+            p.infix(t, n, .Left, .OpTkn, b"^", .Right)
+        },
+        .ExprBinaryBooleanAnd => {
+            p.infix(t, n, .Left, .OpTkn, b"&&", .Right)
+        },
+        .ExprBinaryBooleanOr => {
+            p.infix(t, n, .Left, .OpTkn, b"||", .Right)
+        },
+        .ExprBinaryCoalesce => {
+            p.infix(t, n, .Left, .OpTkn, b"??", .Right)
+        },
+        .ExprBinaryPipe => {
+            p.infix(t, n, .Left, .OpTkn, b"|>", .Right)
+        },
+        .ExprBinaryConcat => {
+            p.infix(t, n, .Left, .OpTkn, b".", .Right)
+        },
+        .ExprBinaryDiv => {
+            p.infix(t, n, .Left, .OpTkn, b"/", .Right)
+        },
+        .ExprBinaryEqual => {
+            p.infix(t, n, .Left, .OpTkn, b"==", .Right)
+        },
+        .ExprBinaryGreater => {
+            p.infix(t, n, .Left, .OpTkn, b">", .Right)
+        },
+        .ExprBinaryGreaterOrEqual => {
+            p.infix(t, n, .Left, .OpTkn, b">=", .Right)
+        },
+        .ExprBinaryIdentical => {
+            p.infix(t, n, .Left, .OpTkn, b"===", .Right)
+        },
+        .ExprBinaryLogicalAnd => {
+            p.infix(t, n, .Left, .OpTkn, b"and", .Right)
+        },
+        .ExprBinaryLogicalOr => {
+            p.infix(t, n, .Left, .OpTkn, b"or", .Right)
+        },
+        .ExprBinaryLogicalXor => {
+            p.infix(t, n, .Left, .OpTkn, b"xor", .Right)
+        },
+        .ExprBinaryMinus => {
+            p.infix(t, n, .Left, .OpTkn, b"-", .Right)
+        },
+        .ExprBinaryMod => {
+            p.infix(t, n, .Left, .OpTkn, b"%", .Right)
+        },
+        .ExprBinaryMul => {
+            p.infix(t, n, .Left, .OpTkn, b"*", .Right)
+        },
+        .ExprBinaryNotEqual => {
+            p.infix(t, n, .Left, .OpTkn, b"!=", .Right)
+        },
+        .ExprBinaryNotIdentical => {
+            p.infix(t, n, .Left, .OpTkn, b"!==", .Right)
+        },
+        .ExprBinaryPlus => {
+            p.infix(t, n, .Left, .OpTkn, b"+", .Right)
+        },
+        .ExprBinaryPow => {
+            p.infix(t, n, .Left, .OpTkn, b"**", .Right)
+        },
+        .ExprBinaryShiftLeft => {
+            p.infix(t, n, .Left, .OpTkn, b"<<", .Right)
+        },
+        .ExprBinaryShiftRight => {
+            p.infix(t, n, .Left, .OpTkn, b">>", .Right)
+        },
+        .ExprBinarySmaller => {
+            p.infix(t, n, .Left, .OpTkn, b"<", .Right)
+        },
+        .ExprBinarySmallerOrEqual => {
+            p.infix(t, n, .Left, .OpTkn, b"<=", .Right)
+        },
+        .ExprBinarySpaceship => {
+            p.infix(t, n, .Left, .OpTkn, b"<=>", .Right)
+        },
+        .ExprCastArray => {
+            p.prefix(t, n, .CastTkn, b"(array)", .Expr)
+        },
+        .ExprCastBool => {
+            p.prefix(t, n, .CastTkn, b"(bool)", .Expr)
+        },
+        .ExprCastDouble => {
+            p.prefix(t, n, .CastTkn, b"(float)", .Expr)
+        },
+        .ExprCastInt => {
+            p.prefix(t, n, .CastTkn, b"(int)", .Expr)
+        },
+        .ExprCastObject => {
+            p.prefix(t, n, .CastTkn, b"(object)", .Expr)
+        },
+        .ExprCastString => {
+            p.prefix(t, n, .CastTkn, b"(string)", .Expr)
+        },
+        .ExprCastUnset => {
+            p.prefix(t, n, .CastTkn, b"(unset)", .Expr)
+        },
+        .ExprCastVoid => {
+            p.prefix(t, n, .CastTkn, b"(void)", .Expr)
+        },
+        .ScalarDnumber => {
+            p.tok_or_value(t, n, .NumberTkn)
+        },
+        .ScalarEncapsed => {
+            p.t(t, n, .OpenQuoteTkn, b"\"")
+            p.list(t, n, .Parts)
+            p.t(t, n, .CloseQuoteTkn, b"\"")
+        },
+        .ScalarEncapsedStringPart => {
+            p.tok_or_value(t, n, .EncapsedStrTkn)
+        },
+        .ScalarEncapsedStringVar => {
+            p.prefix(t, n, .DollarOpenCurlyBracketTkn, b"${", .Name)
+            p.to_if(t, n, .OpenSquareBracketTkn, t.has(n, .Dim), b"[")
+            p.node(t, n, .Dim)
+            p.to_if(t, n, .CloseSquareBracketTkn, t.has(n, .Dim), b"]")
+            p.t(t, n, .CloseCurlyBracketTkn, b"}")
+        },
+        .ScalarEncapsedStringBrackets => {
+            p.prefix(t, n, .OpenCurlyBracketTkn, b"{", .Var)
+            p.t(t, n, .CloseCurlyBracketTkn, b"}")
+        },
+        .ScalarHeredoc => {
+            p.t(t, n, .OpenHeredocTkn, b"<<<EOT\n")
+            p.list(t, n, .Parts)
+            p.t(t, n, .CloseHeredocTkn, b"EOT")
+        },
+        .ScalarLnumber => {
+            p.tok_or_value(t, n, .NumberTkn)
+        },
+        .ScalarMagicConstant => {
+            p.tok_or_value(t, n, .MagicConstTkn)
+        },
+        .ScalarString => {
+            p.t0(t, n, .MinusTkn)
+            p.tok_or_value(t, n, .StringTkn)
+        },
+        .Name => {
+            p.sep_list(t, n, .Parts, .SeparatorTkns, b"\\")
+        },
+        .NameFullyQualified => {
+            p.t(t, n, .NsSeparatorTkn, b"\\")
+            p.sep_list(t, n, .Parts, .SeparatorTkns, b"\\")
+        },
+        .NameRelative => {
+            p.t(t, n, .NsTkn, b"namespace")
+            p.t(t, n, .NsSeparatorTkn, b"\\")
+            p.sep_list(t, n, .Parts, .SeparatorTkns, b"\\")
+        },
+        .NamePart => {
+            p.tok_or_value(t, n, .StringTkn)
+        },
+    }
+}

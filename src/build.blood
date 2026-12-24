@@ -1,4 +1,4 @@
-/// Building nodes by hand, like the Rust `Node { .. }.node(arena)`.
+/// Building nodes by hand, like the Rust `Node { .. }.node(arena)`: text not in the source is appended to `src`.
 namespace php_parser
 
 /// New node of `kind` without a position.
@@ -22,4 +22,28 @@ pub fn Tree.with_value(mut t: Tree, n: u32, f: Field, text: str) -> u32 {
     for i in 0..text.len() { t.src.push(text.byte(i)) }
     t.set_bytes(n, f, a, t.src.len().to_u32())
     n
+}
+
+/// Set the `[]byte` field `f` of node `n` to `s`.
+pub fn Tree.set_str(mut t: Tree, n: u32, f: Field, s: [u8]) {
+    let a = t.src.len().to_u32()
+    for b in s { t.src.push(b) }
+    t.set_bytes(n, f, a, t.src.len().to_u32())
+}
+
+/// New token with id `id` and text `s`.
+pub fn Tree.str_tok(mut t: Tree, id: i32, s: [u8]) -> u32 {
+    let tok = t.text_token(id, s)
+    t.add_token(tok)
+}
+
+/// New token without an id or a value.
+pub fn Tree.empty_tok(mut t: Tree) -> u32 { t.add_token(Token {}) }
+
+/// New token without a value whose free-floating tokens are `ff`.
+pub fn Tree.ff_tok(mut t: Tree, ff: Vec<Token>) -> u32 {
+    let tok = Token { has_ff: true, ff_start: t.ff.len().to_u32() }
+    for x in ff { t.ff.push(x) }
+    tok.ff_end = t.ff.len().to_u32()
+    t.add_token(tok)
 }

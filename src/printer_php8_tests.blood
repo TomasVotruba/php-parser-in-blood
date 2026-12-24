@@ -1,0 +1,474 @@
+// Port of php-parser-in-rust tests/printer_php8.rs: parse, print, compare with the source.
+// Left out until the PHP 7 grammar is ported, as their sources use PHP 7 syntax
+// (names with whitespace, `$a{1}`, `(real)`): array_dim_fetch, cast, group_use,
+// names, namespace, parameter, throw, trait_use, try_catch_finally.
+namespace php_parser
+
+priv fn same_bytes(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+priv fn parse_and_print(src: [u8], version: Version) -> Vec<u8> {
+    let r = parse(src.to_vec(), version)
+    let .Some(root) = r.root else { return [] }
+    std.bytes.Bytes.into_vec(print(r.tree, root, .Html))
+}
+
+priv fn roundtrip(src: [u8], version: Version) {
+    let got = parse_and_print(src, version)
+    if !same_bytes(got, src) {
+        dbg(std.text.from_utf8_slice(got) ?? "<invalid utf8>")
+        dbg(std.text.from_utf8_slice(src) ?? "<invalid utf8>")
+    }
+    assert same_bytes(got, src)
+}
+
+test "test_parse_and_print_php8_root" {
+    roundtrip(b" <div>Hello</div> \n\t<?php\n\t$a;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_identifier" {
+    roundtrip(b"<? ;\n\t/* Foo */\n\tFoo ( ) ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_parameter_tmp" {
+    roundtrip(b"<?php\n\tfunction foo ( foo & ... $foo = null ) {}", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_nullable" {
+    roundtrip(b"<?php\n\tfunction & foo ( ? int $a ) {\n\t\t/* do nothing */\n\t}", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_argument" {
+    roundtrip(b"<?php\n\tfoo ( $a , $b\n\t\t, ... $c ,\n\t) ; ", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_attributes" {
+    roundtrip(b"<?php\n\t#[ FooAttribute , BarAttribute ( $arg ) , ]\n\tfunction foo ( ) { } ", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_magic_constant" {
+    roundtrip(b"<?php\n\t__CLASS__     ;\n\t__DIR__       ;\n\t__FILE__      ;\n\t__FUNCTION__  ;\n\t__LINE__      ;\n\t__NAMESPACE__ ;\n\t__METHOD__    ;\n\t__TRAIT__     ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_number" {
+    roundtrip(b"<?php\n\t// LNumber\n\t1234567890123456789 ;\n\n\t// DNumber\n\t12345678901234567890 ;\n\t0. ;\n\t.2 ;\n\t0.2 ;\n\n\t// binary LNumber\n\t0b0111111111111111111111111111111111111111111111111111111111111111 ;\n\n\t// binary DNumber\n\t0b1111111111111111111111111111111111111111111111111111111111111111 ;\n\n\t// HLNumber\n\t0x007111111111111111 ;\n\n\t// HDNumber\n\t0x8111111111111111 ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_string" {
+    roundtrip(b"<?php\n\t'Hello' ;\n\t\"Hello {$world } \" ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_heredoc" {
+    roundtrip(b"<?php\n\tfoo(<<<EAP\ntest\nEAP\n, 'test'\n);\n\n<<<EAP\ntest\nEAP;\n\n<<<'EAP'\ntest\nEAP;\n\n<<<\"EAP\"\ntest\nEAP;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_inline_heredoc" {
+    roundtrip(b"<?php\nfoo(<<<EOT\n  x\n  EOT, 1);\nfoo(<<<EOT\n  x\n  EOT)->bar();\n", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_assign" {
+    roundtrip(b"<?php\n\t$a = $b ;\n\t$a = & $b ;\n\t$a &= $b ;\n\t$a |= $b ;\n\t$a ^= $b ;\n\t$a ??= $b ;\n\t$a .= $b ;\n\t$a /= $b ;\n\t$a -= $b ;\n\t$a %= $b ;\n\t$a *= $b ;\n\t$a += $b ;\n\t$a **= $b ;\n\t$a <<= $b ;\n\t$a >>= $b ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_binary" {
+    roundtrip(b"<?php\n\t$a & $b ;\n\t$a | $b ;\n\t$a ^ $b ;\n\t$a && $b ;\n\t$a || $b ;\n\t$a ?? $b ;\n\t$a . $b ;\n\t$a / $b ;\n\t$a == $b ;\n\t$a >= $b ;\n\t$a > $b ;\n\t$a === $b ;\n\t$a and $b ;\n\t$a or $b ;\n\t$a xor $b ;\n\t$a - $b ;\n\t$a % $b ;\n\t$a * $b ;\n\t$a != $b ;\n\t$a <> $b ;\n\t$a !== $b ;\n\t$a + $b ;\n\t$a ** $b ;\n\t$a << $b ;\n\t$a >> $b ;\n\t$a <= $b ;\n\t$a < $b ;\n\t$a <=> $b ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_array_item" {
+    roundtrip(b"<?php\n\t$foo = [\n\t\t$world ,\n\t\t& $world ,\n\t\t'Hello' => $world ,\n\t\t... $unpack\n\t] ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_array" {
+    roundtrip(b"<?php\n\tarray ( /* empty array */ ) ;\n\tarray ( 0 , 2 => 2 ) ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_bitwise_not" {
+    roundtrip(b"<?php\n\t~ $var ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_boolean_not" {
+    roundtrip(b"<?php\n\t! $var ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_class_const_fetch" {
+    roundtrip(b"<?php\n\t$var :: CONST ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_clone" {
+    roundtrip(b"<?php\n\tclone $var ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_closure_use" {
+    roundtrip(b"<?php\n\t$a = function ( ) use ( $a , & $b ) {\n\t\t// do nothing\n\t} ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_closure" {
+    roundtrip(b"<?php\n\t$a  = static function & ( ) : void {\n\t\t// do nothing\n\t} ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_arrow_function" {
+    roundtrip(b"<?php\n\t$a = static fn & ( $b ) : void => $c ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_attributed_closure" {
+    roundtrip(b"<?php\n\t$a  = /* c */ #[ Foo ] #[ Bar ( 1 ) ] static function & ( ) : void {\n\t\t// do nothing\n\t} ;\n\t", Version.new(8, 0))
+}
+
+test "test_parse_and_print_php8_attributed_arrow_function" {
+    roundtrip(b"<?php\n\t$a = #[ Foo ]\n\tstatic fn & ( $b ) : void => $c ;\n\t", Version.new(8, 0))
+}
+
+test "test_parse_and_print_php8_const_fetch" {
+    roundtrip(b"<?php\n\tnull ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_empty" {
+    roundtrip(b"<?php\n\tempty ( $a ) ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_error_suppress" {
+    roundtrip(b"<?php\n\t@ foo ( ) ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_eval" {
+    roundtrip(b"<?php\n\teval ( \" \" ) ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_exit" {
+    roundtrip(b"<?php\n\texit ;\n\texit ( ) ;\n\texit (1) ;\n\texit ( 1 );\n\tdie ;\n\tdie ( ) ;\n\tdie (1) ;\n\tdie ( 1 );\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_function_call" {
+    roundtrip(b"<?php\n\tfoo ( ) ;\n\t$var ( $a , ... $b , $c ) ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_include" {
+    roundtrip(b"<?php\n\tinclude 'foo' ;\n\tinclude_once 'bar' ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_instance_of" {
+    roundtrip(b"<?php\n\t$a instanceof Foo ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_isset" {
+    roundtrip(b"<?php\n\tisset ( $a , $b [ 2 ] , ) ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_list" {
+    roundtrip(b"<?php\n\tlist( , $var , ) = $b ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_method_call" {
+    roundtrip(b"<?php\n\t$a -> bar ( $arg , ) ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_new" {
+    roundtrip(b"<?php\n\n\tnew Foo ;\n\n\tnew Foo ( $a, $b ) ;\n\n\tnew class ( $c ) extends Foo implements Bar , Baz {\n\n\t} ; ", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_new_readonly_anonymous" {
+    roundtrip(b"<?php\n\n\tnew readonly class ( $c ) extends Foo implements Bar , Baz {\n\n\t} ; ", Version.new(8, 0))
+}
+
+test "test_parse_and_print_php8_inc_dec" {
+    roundtrip(b"<?php\n\t++ $a ;\n\t-- $a ;\n\t$a ++ ;\n\t$a -- ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_print" {
+    roundtrip(b"<?php\n\tprint $a ;\n\tprint ( $a ) ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_property_fetch" {
+    roundtrip(b"<?php\n\t$a -> b ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_reference" {
+    roundtrip(b"<?php\n\t$a = & $b ;\n\t$a = [ & $b ] ;\n\t$a = [ $b => & $c ] ;\n\n\t$a = function ( ) use ( & $b ) {\n\t\t// do nothing\n\t} ;\n\n\tforeach ( $a as & $b ) {\n\t\t// do nothing\n\t}", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_require" {
+    roundtrip(b"<?php\n\trequire __DIR__ . '/folder' ;\n\trequire_once $a ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_shell_exec" {
+    roundtrip(b"<?php ` {$v} cmd ` ; ", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_short_array" {
+    roundtrip(b"<?php\n\t$a = [ ] ;\n\t$a = [ 0 ] ;\n\t$a = [\n\t\t1 => & $b , // one\n\t\t$c       , /* two */ \n\t] ;\n\t$a = [0, 1, 2] ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_short_list" {
+    roundtrip(b"<?php\n\t[ \n\t\t/* skip */,\n\t\t$b \n\t\t/* skip */,\n\t] = $a ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_static_call" {
+    roundtrip(b"<?php\n\tFoo :: bar ( $a , $b ) ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_static_property_fetch" {
+    roundtrip(b"<?php\n\tFoo :: $bar ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_ternary" {
+    roundtrip(b"<?php\n\t$a ? $b : $c ;\n\t$a ? : $c ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_unary" {
+    roundtrip(b"<?php\n\t- $a ;\n\t+ $a ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_variable" {
+    roundtrip(b"<?php\n\t$ /* variable variable comment */ $var ; ", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_yield" {
+    roundtrip(b"<?php\n\tyield $a ;\n\tyield $k => $v ;\n\tyield from $a ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_alt_if" {
+    roundtrip(b"<?php\n\tif ( 1 ) :\n\t\t// do nothing\n\telseif ( 2 ) :\n\telseif ( 3 ) :\n\t\t;\n\telse :\n\t\t;\n\tendif ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_alt_for" {
+    roundtrip(b"<?php\n\tfor ( $a ; $b ; $c ) :\n\tendfor ;\n\t\n\tfor ( ; ; ) :\n\tendfor ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_alt_foreach" {
+    roundtrip(b"<?php\n\tforeach ( $a as $k => & $v ) :\n\t\techo $v ;\n\tendforeach ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_alt_switch" {
+    roundtrip(b"<?php\n\n\tswitch ( $a ) : \n\tcase 1 : \n\t\t;\n\tcase 2 : ;\n\tcase 3 :\n\t\t ;\n\tdefault :\n\t\t;\n\tendswitch ;\n\t\n\n\tswitch ( $a ) : ;\n\tcase 1 ; ;\n\tdefault ; ;\n\tendswitch ;\n\n\tswitch ( $a ) :\n\tendswitch ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_alt_while" {
+    roundtrip(b"<?php\n\n\twhile ( $a ) :\n\t\t// do nothing\n\tendwhile ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_break" {
+    roundtrip(b"<?php\n\n\tbreak ;\n\tbreak 1 ;\n\tbreak ( 2 ) ;\n", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_class_method" {
+    roundtrip(b"<?php\n\tclass Foo {\n\t\t/**\n\t\t * abstract method\n\t\t */\n\t\tpublic static function & greet ( ? Foo $a ) : void ;\n\t\t\n\t\tfunction greet ( string $a )\n\t\t{\n\t\t\treturn 'hello' ;\n\t\t}\n\t}", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_class" {
+    roundtrip(b"<?php\n\tabstract final class Foo extends Bar implements Baz , Quuz {\n\t\t\n\t}\n\n\tnew class ( $c, $a ) extends Foo implements Bar , Baz {\n\n\t} ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_class_const_list" {
+    roundtrip(b"<?php\n\tclass Foo {\n\t\tpublic const FOO = 'f' , BAR = 'b' ;\n\t}", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_const_list" {
+    roundtrip(b"<?php\n\tconst FOO = 1 , BAR = 2 ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_continue" {
+    roundtrip(b"<?php\n\n\tcontinue ;\n\tcontinue 1 ;\n\tcontinue ( 2 ) ;\n", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_declare" {
+    roundtrip(b"<?php\n\tdeclare ( FOO = 'bar' , BAR = \"foo\" ) ;\n\tdeclare ( FOO = 'bar' ) $a ;\n\tdeclare ( FOO = 'bar' ) { }\n\n\tdeclare ( FOO = 'bar' ) : enddeclare ;\n\tdeclare ( FOO = 'bar' ) :\n\t\t;\n\tenddeclare ;\n", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_do_while" {
+    roundtrip(b"<?php\n\tdo {\n\t\t;\n\t} while ( $a ) ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_echo" {
+    roundtrip(b"<?php\n\techo '' ;\n\techo $a , ' ' , PHP_EOL;\n\n\t?>\n\n\t<?= $a, $b ?>\n\t<?= $c ; \n\n", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_if_expression" {
+    roundtrip(b"<?php\n\t$a ; ", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_for" {
+    roundtrip(b"<?php\n\tfor ( $i = 0 ; $i < 3 ; $i ++ ) \n\t\techo $i . PHP_EOL;\n\t\n\tfor ( ; ; ) {\n\n\t}", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_foreach" {
+    roundtrip(b"<?php\n\tforeach ( $a as $k => & $v ) {\n\t\t;\n\t}", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_function" {
+    roundtrip(b"<?php\n\tfunction & foo ( ) : void {\n\t\t;\n\t}", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_global" {
+    roundtrip(b"<?php\n\tglobal $a , $b ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_goto" {
+    roundtrip(b"<?php\n\tgoto Foo ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_halt_compiler" {
+    roundtrip(b"<?php\n\t__halt_compiler ( ) ;\n\tthis text is ignored by parser\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_if_else_if_else" {
+    roundtrip(b"<?php\n\tif ( 1 ) ;\n\telseif ( 2 ) {\n\t\t;\n\t}\n\telse if ( 3 ) $a;\n\telse { }", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_inline_html" {
+    roundtrip(b"<?php\n\t$a;?>test<? ", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_shebang" {
+    roundtrip(b"#!/usr/bin/env php\n\t<?php\n\t$a;?>test<? ", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_interface" {
+    roundtrip(b"<?php\n\tinterface Foo extends Bar , Baz {\n\n\t}", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_goto_label" {
+    roundtrip(b"<?php\n\tFoo : $b ; ", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_nop" {
+    roundtrip(b"<?php ", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_property_list" {
+    roundtrip(b"<?php\n\tclass Foo {\n\t\tvar $a = '' , $b = null ;\n\t\tprivate $c ;\n\t\tpublic static Bar $d ;\n\t\t\n\t}", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_return" {
+    roundtrip(b"<?php\n\tclass Foo {\n\t\tfunction bar ( )\n\t\t{\n\t\t\treturn null ;\n\t\t}\n\t}\n\n\tfunction foo ( )\n\t{\n\t\treturn $a ;\n\t}\n\n\tfunction bar ( )\n\t{\n\t\treturn ;\n\t}\n", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_static_var" {
+    roundtrip(b"<?php\n\tstatic $a , $b = foo ( ) ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_stmt_list" {
+    roundtrip(b"<?php\n\t{\n\t\t;\n\t}\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_switch" {
+    roundtrip(b"<?php\n\n\tswitch ( $a ) {\n\t\tcase 1 : ;\n\t\tdefault : ;\n\t}\n\tswitch ( $a ) { ;\n\t\tcase 1 ; ;\n\t\tdefault ; ;\n\t}", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_trait" {
+    roundtrip(b"<?php\n\ttrait foo {\n\t\tfunction bar ( ) { }\n\t}", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_unset" {
+    roundtrip(b"<?php\n\tunset ( $a ) ;\n\tunset ( $a , $b , ) ;", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_use_list" {
+    roundtrip(b"<?php\n\tuse Foo ;\n\tuse \\ Foo as Bar ;\n\tuse function \\ Foo as Bar ;\n\tuse const Foo as Bar, baz ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_while" {
+    roundtrip(b"<?php\n\twhile ( $a ) echo '' ;\n\twhile ( $a ) { }\n\twhile ( $a ) ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_parentheses" {
+    roundtrip(b"<?php\n\t$b = (($a));\n\t$b = ( ($a) );\n\t$b = ( ( $a ) );\n\t$b = ( ($a ));\n\t$b = (( $a) );\n\n\t( $a + $b ) * 2 ;\n\t( $ $foo . 'foo' ) :: { $bar . 'bar' } ( ) ;\n\t( $ $foo ) [ 'bar' ] ;\n\t$ { $a . 'b' } -> call ( ) ;\n\t$a -> { $b . 'b' } ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_complex_string1" {
+    roundtrip(b"<?php\n\t// \"test $foo\" ;\n\t\"test $foo[1]\" ;\n\t\"test $foo[-1]\" ;\n\t\"test $foo[112345678901234567890] \" ;\n\t\"test $foo[-112345678901234567890] \" ;\n\t\"test $foo[a]\" ;\n\t\"test $foo[$bar]\" ;\n\t\"test $foo->bar\" ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_complex_string2" {
+    roundtrip(b"<?php\n\t\"test ${ foo }\" ;\n\t\"test ${ foo . 'bar' }\" ;\n\t\"test ${ foo [ ] }\" ;\n\t\"test ${ foo [ $b ] }\" ;\n\t\"test ${ foo [ 1 ] }\" ;\n\t\"test ${ foo [ 'expr' . $bar ] }\" ;\n\t\"test ${ $foo }\" ;\n\t\"test ${ $foo -> bar }\" ;\n\t\"test ${ $foo -> bar ( ) }\" ;\n\t\"test ${ $a . '' }\" ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_complex_string3" {
+    roundtrip(b"<?php\n\t\"test ${foo}\" ;\n\t\"test ${foo[0]}\";\n\t\"test ${foo::$bar}\";\n\t\"test ${foo }\" ;\n\t\"test ${foo . 'bar' }\" ;\n\t\"test ${foo [ ] }\" ;\n\t\"test ${foo [ $b ] }\" ;\n\t\"test ${foo [ 1 ] }\" ;\n\t\"test ${foo [ 'expr' . $bar ] }\" ;\n\t\"test ${$foo }\" ;\n\t\"test ${$foo -> bar }\" ;\n\t\"test ${$foo -> bar ( ) }\" ;\n\t\"test ${$a . '' }\" ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_complex_string4" {
+    roundtrip(b"<?php\n\t\"test {$foo }\" ;\n\t\"test {$foo [ ] }\" ;\n\t\"test {$foo [ 1 ] }\" ;\n\t\"test {$foo -> bar }\" ;\n\t\"test {$foo -> bar ( ) }\" ;\n\t", Version.new(7, 4))
+}
+
+test "test_parse_and_print_php8_match" {
+    roundtrip(b"<?php\n\t$a = match ( $x ) {\n\t\t1 , 2 => 'low' ,\n\t\t3 => 'mid' ,\n\t\tdefault => 'high' ,\n\t} ;\n\tmatch ( true ) { } ;\n\t", Version.new(8, 0))
+}
+
+test "test_parse_and_print_php8_constructor_promotion" {
+    roundtrip(b"<?php\n\tclass Point {\n\t\tpublic function __construct (\n\t\t\tpublic int $x = 0 ,\n\t\t\tprotected string $name = 'p' ,\n\t\t\tprivate float ...$rest\n\t\t) { }\n\t}", Version.new(8, 0))
+}
+
+test "test_parse_and_print_php8_named_arguments" {
+    roundtrip(b"<?php\n\tfoo ( name : $a , value : 1 ) ;\n\tnew Point ( x : 1 , y : 2 ) ;\n\t", Version.new(8, 0))
+}
+
+test "test_parse_and_print_php8_property_hooks" {
+    roundtrip(b"<?php\n\tabstract class A {\n\t\t// before\n\t\tpublic string $name = 'a' /* after default */ {\n\t\t\t#[ Pure ] final get => $this -> name ;\n\t\t\tset ( string $value , ) { $this -> name = $value ; }\n\t\t}\n\t\tabstract public array $items { & get ; set ; }\n\t\tpublic $empty { }\n\t\tpublic private(set) int $count ;\n\t\tpublic function __construct (\n\t\t\tpublic int $i { get => 1 ; } ,\n\t\t\tprotected(set) int $j = 2 { set => $value ; } ,\n\t\t) { }\n\t}\n\tinterface HasName { public string $name { get ; } }", Version.new(8, 0))
+}
+
+test "test_parse_and_print_php8_dereferenceable_scalars" {
+    roundtrip(b"<?php\n\t\"$str\"[0];\n\t\"foo\"[1];\n\t__DIR__[0];\n\t__FILE__[0][1];\n\t", Version.new(8, 0))
+}
+
+priv fn trim(b: [u8]) -> Vec<u8> {
+    let a: u64 = 0
+    let e = b.len()
+    while a < e && (b[a] == ' ' || b[a] == '\n' || b[a] == '\t' || b[a] == '\r') { a += 1 }
+    while e > a && (b[e - 1] == ' ' || b[e - 1] == '\n' || b[e - 1] == '\t' || b[e - 1] == '\r') { e -= 1 }
+    b[a..e].to_vec()
+}
+
+priv fn count(hay: [u8], needle: [u8]) -> u64 {
+    let c: u64 = 0
+    if hay.len() < needle.len() { return 0 }
+    for i in 0..hay.len() - needle.len() + 1 {
+        if same_bytes(hay[i..i + needle.len()], needle) { c += 1 }
+    }
+    c
+}
+
+// Port of Go's `Example_php8`: change the namespace, then print.
+test "example_php8" {
+    let src: Vec<u8> = b"<?php\n\nnamespace Foo;\n\nabstract class Bar extends Baz\n{\n    public function greet()\n    {\n        echo \"Hello\";\n        // some comment\n    }\n}\n\t"
+    let r = parse(move src, Version.new(7, 4))
+    let t = r.tree
+    let root = r.root ?? 0
+    let stmts = t.children(root, .Stmts) ?? []
+    assert t.kind(stmts[0]) == .StmtNamespace
+    let name = t.child(stmts[0], .Name) ?? 0
+    assert t.kind(name) == .Name
+    let part = t.mk(.NamePart)
+    t.set_str(part, .Value, b"Quuz")
+    let parts = t.children(name, .Parts) ?? []
+    parts.push(part)
+    t.set_children(name, .Parts, move parts)
+    let got = trim(std.bytes.Bytes.into_vec(print(t, root, .Html)))
+    let want: Vec<u8> = b"<?php\n\nnamespace Foo\\Quuz;\n\nabstract class Bar extends Baz\n{\n    public function greet()\n    {\n        echo \"Hello\";\n        // some comment\n    }\n}"
+    assert same_bytes(got, want)
+}
+
+test "test_parse_and_print_php8_match_arm_trailing_comma" {
+    let src: Vec<u8> = b"<?php\n\tmatch ( $icon ) {\n\t\t'thumb-left' ,\n\t\t'thumb-right' ,\n\t\t=> 1 ,\n\t\tdefault => 2 ,\n\t} ;\n\t"
+    assert parse(src.clone(), Version.new(8, 0)).errors.is_empty()
+    roundtrip(src, Version.new(8, 0))
+}
+
+test "test_parse_and_print_php85_clone_with" {
+    let src: Vec<u8> = b"<?php\n\treturn clone ( $this , $properties ) ;\n\tclone ( $this , [ 'name' => $name ] ) ;\n\tCLONE ( $a , withProperties : [ ] , ) ;\n\tclone ( object : $a ) ;\n\tclone ( ... $arguments ) ;\n\tclone ( $a , ) ;\n\tclone ( ... ) ;\n\tclone ( ) ;\n\tclone ( $a ) -> b ;\n\tclone $a ;\n\t"
+    assert parse(src.clone(), Version.new(8, 5)).errors.is_empty()
+    roundtrip(src, Version.new(8, 5))
+}
+
+test "test_parse_and_print_php8_nullsafe_property_fetch_in_string" {
+    let src: Vec<u8> = b"<?php\n\t\"$user?->name?->first $user->name\" ;\n\t`ls $user?->dir` ;\n\t<<<TEXT\n\ta $user?->name\n\tTEXT ;\n\t\"$user?-> $user? $user?->1\" ;\n\t"
+    let r = parse(src.clone(), Version.new(8, 0))
+    assert r.errors.is_empty()
+    let d = std.bytes.Bytes.into_vec(dump(r.tree, r.root ?? 0))
+    assert count(d, b"ExprNullsafePropertyFetch") == 3
+    roundtrip(src, Version.new(8, 0))
+}
