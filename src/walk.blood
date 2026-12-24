@@ -1,0 +1,69 @@
+/// Depth-first walks over a tree, port of the Rust walk, walk_mut and traverser.
+namespace php_parser
+
+/// No node: `Walk.last` before the first step or after `skip_children`.
+pub const NO_NODE: u32 = 4_294_967_295
+
+/// Push child field `f` of node `n` onto `out`: one node or a whole list.
+pub fn Tree.push_field(t: Tree, n: u32, f: Field, mut out: Vec<u32>) {
+    let s = t.find(n, f)
+    if s == NO_SLOT { return }
+    let x = t.slots[s.to_u64()]
+    if x.kind == .Child {
+        out.push(x.a)
+    } else if x.kind == .Children {
+        for c in t.lists[x.a.to_u64()] { out.push(c) }
+    }
+}
+
+/// Direct children of node `n`, in traverser order.
+pub fn Tree.children_of(t: Tree, n: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    t.push_children(n, mut out)
+    out
+}
+
+/// Pre-order cursor: parents before children, children in traverser order.
+/// The children of a node are read on the step after it, so the caller may
+/// change a node between steps and its new children are walked.
+pub struct Walk {
+    pub stack: Vec<u32>
+    pub last: u32 = NO_NODE
+    priv kids: Vec<u32>
+}
+
+pub fn Walk.new(root: u32) -> Walk { Walk { stack: [root], kids: [] } }
+
+/// The next node, or `.None` when the walk is done.
+pub fn Walk.next(mut w: Walk, t: Tree) -> Option<u32> {
+    if w.last != NO_NODE {
+        w.kids.clear()
+        t.push_children(w.last, mut w.kids)
+        let i = w.kids.len()
+        while i > 0 {
+            i -= 1
+            w.stack.push(w.kids[i])
+        }
+    }
+    let n = w.stack.pop() catch { NotFound { .. } => {
+        w.last = NO_NODE
+        return .None
+    } }
+    w.last = n
+    .Some(n)
+}
+
+/// Don't walk below the node `next` returned last.
+pub fn Walk.skip_children(mut w: Walk) { w.last = NO_NODE }
+
+/// Call `f` for `root` and every node below it, parents before children.
+pub fn Tree.walk(t: Tree, root: u32, f: u32 -> ()) {
+    let w = Walk.new(root)
+    while w.next(t) is .Some(n) { f(n) }
+}
+
+/// Like `walk`, with the tree mutable in `f`. A node `f` changes is walked in its new form.
+pub fn walk_mut(mut t: Tree, root: u32, f: (mut Tree, u32) -> ()) {
+    let w = Walk.new(root)
+    while w.next(t) is .Some(n) { f(mut t, n) }
+}

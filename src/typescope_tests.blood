@@ -1,0 +1,168 @@
+// Port of php-parser-in-rust tests/typescope.rs.
+namespace php_parser
+
+/// The first class and the first assignment of a source, parsed as PHP 8.1.
+priv struct ClassAndAssign {
+    r: ParseResult
+    class: u32
+    assign: u32
+}
+
+priv fn class_and_assign(src: str) -> ClassAndAssign {
+    let r = parse(std.bytes.of_str(src), Version.new(8, 1))
+    let class = NO_NODE
+    let assign = NO_NODE
+    r.tree.walk(r.root ?? 0) { n =>
+        let k = r.tree.kind(n)
+        if k == .StmtClass && class == NO_NODE { class = n }
+        if k == .ExprAssign && assign == NO_NODE { assign = n }
+    }
+    ClassAndAssign { r, class, assign }
+}
+
+/// `resolve_type` (or `resolve_value` when `value_only`) of the first assignment's value.
+priv fn resolve_assigned(src: str, value_only: bool) -> Option<str> {
+    let c = class_and_assign(src)
+    assert c.class != NO_NODE && c.assign != NO_NODE
+    let t = c.r.tree
+    let s = collect_scopes(t, c.class)
+    let expr = t.child(c.assign, .Expr) ?? NO_NODE
+    if value_only { s.resolve_value(t, expr, t.pos(c.assign)) } else { s.resolve_type(t, expr, t.pos(c.assign)) }
+}
+
+priv fn nullable_assigned(src: str) -> bool {
+    let c = class_and_assign(src)
+    let t = c.r.tree
+    let s = collect_scopes(t, c.class)
+    s.is_nullable_declaration(t, t.child(c.assign, .Expr) ?? NO_NODE, t.pos(c.assign))
+}
+
+priv fn boot_class(property: str, body: str) -> str {
+    "<?php\nclass OrderService\n{\n    $property\n\n    public function boot($$other)\n    {\n        $body\n    }\n}"
+}
+
+// What resolve_type adds over resolve_value: the declared type of a
+// `$this->property` fetch, declared on its own or promoted in the constructor.
+test "resolve_type_property" {
+    assert resolve_assigned(boot_class("private LeadRepository $$repository;", "$$local = $$this->repository;"), false) == .Some("LeadRepository")
+    assert resolve_assigned("<?php\nclass OrderService\n{\n    public function __construct(private readonly LeadRepository $$repository)\n    {\n        $$local = $$this->repository;\n    }\n}", false) == .Some("LeadRepository")
+    assert resolve_assigned(boot_class("private ?LeadRepository $$repository;", "$$local = $$this->repository;"), false) == .Some("LeadRepository")
+    assert resolve_assigned(boot_class("private \\Mautic\\LeadBundle\\Entity\\LeadRepository $$repository;", "$$local = $$this->repository;"), false) == .Some("LeadRepository")
+    assert resolve_assigned(boot_class("private string $$body;", "$$local = $$this->body;"), false) == .Some("string")
+    assert resolve_assigned(boot_class("private $$repository;", "$$local = $$this->repository;"), false).is_none()
+    assert resolve_assigned(boot_class("private LeadRepository|OrderRepository $$repository;", "$$local = $$this->repository;"), false).is_none()
+    assert resolve_assigned(boot_class("private LeadRepository $$repository;", "$$local = $$other->repository;"), false).is_none()
+}
+
+// resolve_value keeps inferring from exactly what it did before the property lookup existed.
+test "resolve_value_leaves_properties_alone" {
+    assert resolve_assigned(boot_class("private LeadRepository $$repository;", "$$local = $$this->repository;"), true).is_none()
+}
+
+priv fn resolve_call(call: str) -> Option<str> {
+    resolve_assigned("<?php\nclass Service\n{\n    public function boot($$x)\n    {\n        $$local = $call;\n    }\n}", true)
+}
+
+// A builtin with a single, unconditional scalar return resolves to it; a
+// function that can return false in-band is left unresolved.
+test "resolve_value_builtin_call" {
+    assert resolve_call("sprintf('%s', $$x)") == .Some("string")
+    assert resolve_call("trim($$x)") == .Some("string")
+    assert resolve_call("implode(',', $$x)") == .Some("string")
+    assert resolve_call("STRTOLOWER($$x)") == .Some("string")
+    assert resolve_call("strlen($$x)") == .Some("int")
+    assert resolve_call("count($$x)") == .Some("int")
+    assert resolve_call("round($$x)") == .Some("float")
+    assert resolve_call("sqrt($$x)") == .Some("float")
+    assert resolve_call("is_array($$x)") == .Some("bool")
+    assert resolve_call("str_contains($$x, 'a')") == .Some("bool")
+    assert resolve_call("strpos($$x, 'a')").is_none()
+    assert resolve_call("json_encode($$x)").is_none()
+    assert resolve_call("substr($$x, 1)").is_none()
+    assert resolve_call("abs($$x)").is_none()
+    assert resolve_call("my_helper($$x)").is_none()
+    assert resolve_call("\\Foo\\sprintf('%s', $$x)").is_none()
+}
+
+// A value that may be null is not certainly anything.
+test "is_nullable_declaration" {
+    assert nullable_assigned("<?php\nclass ApiMetadataDriver\n{\n    private ?ClassMetadata $$metadata = null;\n\n    public function load()\n    {\n        $$local = $$this->metadata;\n    }\n}")
+    assert !nullable_assigned("<?php\nclass ApiMetadataDriver\n{\n    private ClassMetadata $$metadata;\n\n    public function load()\n    {\n        $$local = $$this->metadata;\n    }\n}")
+    assert nullable_assigned("<?php\nclass OrderService\n{\n    public function load(?LeadRepository $$repository)\n    {\n        $$local = $$repository;\n    }\n}")
+    assert !nullable_assigned("<?php\nclass OrderService\n{\n    public function load($$repository)\n    {\n        $$local = $$repository;\n    }\n}")
+}
+
+priv fn with_method(call: str, method: str) -> str {
+    "<?php\nclass OrderService\n{\n    public function boot($$other)\n    {\n        $$local = $call;\n    }\n\n    $method\n    {\n    }\n}"
+}
+
+// `$this->method()` resolves to a single declared return type; a missing,
+// union or non-$this return is left alone, a nullable keeps its inner type.
+test "resolve_type_method_return" {
+    assert resolve_assigned("<?php\nclass OrderService\n{\n    public function boot()\n    {\n        $$local = $$this->getUser();\n    }\n\n    private function getUser(): User\n    {\n        return $$this->user;\n    }\n}", false) == .Some("User")
+    assert resolve_assigned(with_method("$$this->getUser()", "private function getUser(): ?User"), false) == .Some("User")
+    assert resolve_assigned(with_method("$$this->name()", "private function name(): string"), false) == .Some("string")
+    assert resolve_assigned(with_method("$$this->getUser()", "private function getUser(): User|Admin"), false).is_none()
+    assert resolve_assigned(with_method("$$this->getUser()", "private function getUser()"), false).is_none()
+    assert resolve_assigned(with_method("$$other->getUser()", "private function getUser(): User"), false).is_none()
+}
+
+priv fn ts_ident(mut t: Tree, v: str) -> u32 {
+    let n = t.mk(.Identifier)
+    t.with_value(n, .Value, v)
+}
+
+priv fn ts_variable(mut t: Tree, v: str) -> u32 {
+    let i = ts_ident(mut t, v)
+    let n = t.mk(.ExprVariable)
+    t.with(n, .Name, i)
+}
+
+priv fn ts_pos(start_line: i32, end_line: i32, start_pos: i32, end_pos: i32) -> Pos {
+    Pos { start_line, end_line, start_pos, end_pos }
+}
+
+// A hand-built `function boot(int $x) { $y = $x + 1.5; }`: `$y` traces
+// through the assignment and the typed parameter to float.
+test "resolve_value_hand_built_arithmetic" {
+    let t = Tree.new([])
+    let int_ty = ts_ident(mut t, "int")
+    let x = ts_variable(mut t, "$$x")
+    let param = t.mk(.Parameter)
+    t.set_child(param, .Type, int_ty)
+    t.set_child(param, .Var, x)
+    let y = ts_variable(mut t, "$$y")
+    let x2 = ts_variable(mut t, "$$x")
+    let num = t.mk(.ScalarDnumber)
+    t.with_value(num, .Value, "1.5")
+    let plus = t.mk(.ExprBinaryPlus)
+    t.set_child(plus, .Left, x2)
+    t.set_child(plus, .Right, num)
+    let assign = t.node(.ExprAssign, .Some(ts_pos(2, 2, 10, 20)))
+    t.set_child(assign, .Var, y)
+    t.set_child(assign, .Expr, plus)
+    let stmt = t.mk(.StmtExpression)
+    t.set_child(stmt, .Expr, assign)
+    let body = t.mk(.StmtStmtList)
+    t.set_children(body, .Stmts, [stmt])
+    let boot = ts_ident(mut t, "boot")
+    let method = t.node(.StmtClassMethod, .Some(ts_pos(1, 5, 0, 100)))
+    t.set_child(method, .Name, boot)
+    t.set_children(method, .Params, [param])
+    t.set_child(method, .Stmt, body)
+    let service = ts_ident(mut t, "Service")
+    let class = t.mk(.StmtClass)
+    t.set_child(class, .Name, service)
+    t.set_children(class, .Stmts, [method])
+
+    let s = collect_scopes(t, class)
+    let inside: Option<Pos> = .Some(ts_pos(3, 3, 30, 32))
+    let outside: Option<Pos> = .Some(ts_pos(9, 9, 200, 202))
+    let qy = ts_variable(mut t, "$$y")
+    let qx = ts_variable(mut t, "$$x")
+    assert s.resolve_value(t, qy, inside) == .Some("float")
+    assert s.resolve_value(t, qx, inside) == .Some("int")
+    assert s.resolve_class(t, qy, inside).is_none()
+    assert s.resolve_value(t, qy, outside).is_none()
+    assert is_builtin_type("float")
+}

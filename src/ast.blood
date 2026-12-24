@@ -1,0 +1,72 @@
+/// Node attributes and name helpers, port of the Rust ast attributes and ast/name.rs.
+namespace php_parser
+
+@derive(Eq, Hash)
+pub struct AttrKey {
+    pub node: u32
+    pub key: str
+}
+
+/// String attributes of the nodes of one tree, like the Rust `Attributes` bag every node carries.
+pub struct Attrs {
+    pub map: Map<AttrKey, str>
+}
+
+pub fn Attrs.new() -> Attrs { Attrs { map: Map.new() } }
+
+/// Set attribute `key` of node `n`, replacing an earlier value.
+pub fn Attrs.set(mut a: Attrs, n: u32, key: str, value: str) {
+    a.map.insert(AttrKey { node: n, key: key.clone() }, value.clone())
+}
+
+pub fn Attrs.get(a: Attrs, n: u32, key: str) -> Option<str> {
+    a.map.lookup(AttrKey { node: n, key: key.clone() })
+}
+
+/// Text of `[]byte` field `f` of node `n`, "" when unset.
+pub fn Tree.value_of(t: Tree, n: u32, f: Field) -> str {
+    let s = t.find(n, f)
+    if s == NO_SLOT { return "" }
+    let x = t.slots[s.to_u64()]
+    if x.kind != .Bytes { return "" }
+    std.text.from_utf8_lossy(t.src.view_of()[x.a.to_u64()..x.b.to_u64()])
+}
+
+/// Nodes of list field `f` of node `n`, empty when unset.
+pub fn Tree.list_of(t: Tree, n: u32, f: Field) -> Vec<u32> { t.children(n, f) ?? [] }
+
+/// Whether `n` is a Name, NameFullyQualified or NameRelative node.
+pub fn Tree.is_name(t: Tree, n: u32) -> bool {
+    let k = t.kind(n)
+    k == .Name || k == .NameFullyQualified || k == .NameRelative
+}
+
+/// The `\`-joined parts of a name, the value of a NamePart or Identifier, "" for any other node.
+pub fn Tree.to_string(t: Tree, n: u32) -> str {
+    let k = t.kind(n)
+    if k == .NamePart || k == .Identifier { return t.value_of(n, .Value) }
+    if !t.is_name(n) { return "" }
+    let out = ""
+    let first = true
+    for p in t.list_of(n, .Parts) {
+        if t.kind(p) != .NamePart { continue }
+        if !first { out.push("\\") }
+        out.push(t.value_of(p, .Value))
+        first = false
+    }
+    out
+}
+
+priv const RESERVED_TYPES: [str; 17] = [
+    "int", "float", "string", "bool", "void", "array", "iterable", "callable", "object", "mixed",
+    "never", "null", "false", "true", "self", "static", "parent",
+]
+
+/// Whether `name` is a PHP reserved type keyword, ignoring ASCII case.
+pub fn is_reserved_type(name: str) -> bool {
+    let lowered = std.text.ascii_lower_str(name)
+    for r in RESERVED_TYPES {
+        if r == lowered { return true }
+    }
+    false
+}

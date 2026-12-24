@@ -1,0 +1,367 @@
+/// Resolves the static type of a value expression by tracing it through the
+/// function scopes of a class subtree, port of the Rust typescope.rs.
+///
+/// A variable resolves only when it has exactly one definition in the nearest
+/// enclosing function scope - a typed parameter or a single assignment.
+/// Concat is always string, modulo always int, and the other arithmetic
+/// operators combine their operand types. `Scopes.resolve_type` also follows
+/// a `$this->property` fetch to the property's declared type.
+namespace php_parser
+
+/// One function-like body with the parameters it declares and the assignments made directly within it.
+pub struct FunctionScope {
+    pub pos: Pos
+    /// Parameter name ($ included) -> declared type; `.None` for an untyped one.
+    pub parameter_types: Map<str, Option<u32>>
+    pub assigned_values: Map<str, Vec<Option<u32>>>
+    /// Memoised variable resolutions within this scope.
+    pub resolved_variables: Map<str, Option<str>>
+}
+
+priv fn FunctionScope.width(s: FunctionScope) -> i32 { s.pos.end_pos - s.pos.start_pos }
+
+/// Function scopes and declared property and method return types of a class subtree.
+pub struct Scopes {
+    pub function_scopes: Vec<FunctionScope>
+    pub property_types: Map<str, Option<u32>>
+    pub method_return_types: Map<str, Option<u32>>
+}
+
+priv struct Assignment {
+    name: str
+    value: Option<u32>
+    pos: Pos
+}
+
+/// Gather every function-like scope in a class subtree, attribute each simple
+/// assignment to its enclosing scope, and record the declared type of every
+/// property and method return.
+pub fn collect_scopes(t: Tree, class_node: u32) -> Scopes {
+    let s = Scopes { function_scopes: [], property_types: Map.new(), method_return_types: Map.new() }
+    let assignments: Vec<Assignment> = []
+    t.walk(class_node) { n => collect_node(t, n, mut s, mut assignments) }
+    for a in assignments {
+        if s.enclosing_scope_index(.Some(a.pos)) is .Some(i) {
+            s.function_scopes[i].assigned_values.push_entry(a.name.clone(), a.value)
+        }
+    }
+    s
+}
+
+priv fn collect_node(t: Tree, n: u32, mut s: Scopes, mut assignments: Vec<Assignment>) {
+    match t.kind(n) {
+        .StmtPropertyList => {
+            for p in t.list_of(n, .Props) {
+                if t.kind(p) == .StmtProperty && variable_name(t, t.child(p, .Var)) is .Some(name) {
+                    s.property_types.insert(name, t.child(n, .Type))
+                }
+            }
+        },
+        // a parameter carrying a modifier declares a promoted property
+        .Parameter => {
+            if t.list_of(n, .Modifiers).is_empty() { return }
+            if variable_name(t, t.child(n, .Var)) is .Some(name) {
+                s.property_types.insert(name, t.child(n, .Type))
+            }
+        },
+        .StmtClassMethod => {
+            s.add_scope(t, n)
+            if identifier_name(t, t.child(n, .Name)) is .Some(name) {
+                s.method_return_types.insert(std.text.ascii_lower_str(name), t.child(n, .ReturnType))
+            }
+        },
+        .ExprClosure | .ExprArrowFunction | .StmtFunction => s.add_scope(t, n),
+        .ExprAssign => {
+            let .Some(pos) = t.pos(n) else { return }
+            let .Some(var) = t.child(n, .Var) else { return }
+            if t.kind(var) != .ExprVariable { return }
+            if identifier_name(t, t.child(var, .Name)) is .Some(name) {
+                assignments.push(Assignment { name, value: t.child(n, .Expr), pos })
+            }
+        },
+        _ => {},
+    }
+}
+
+/// Like `resolve_value`, also following a `$this->property` fetch to the property's declared type.
+pub fn Scopes.resolve_type(mut s: Scopes, t: Tree, expr: u32, at: Option<Pos>) -> Option<str> {
+    if s.resolve_property_type(t, expr) is .Some(x) { return .Some(x) }
+    s.resolve_value(t, expr, at)
+}
+
+/// Whether the type an expression is declared with - a property for a
+/// `$this->property` fetch, a parameter for a variable - is nullable.
+pub fn Scopes.is_nullable_declaration(s: Scopes, t: Tree, expr: u32, at: Option<Pos>) -> bool {
+    if s.declaration_of(t, expr, at) is .Some(d) { t.kind(d) == .Nullable } else { false }
+}
+
+priv fn Scopes.declaration_of(s: Scopes, t: Tree, expr: u32, at: Option<Pos>) -> Option<u32> {
+    if t.kind(expr) == .ExprPropertyFetch {
+        let .Some(prop) = identifier_name(t, t.child(expr, .Prop)) else { return .None }
+        return s.property_types.lookup(prop) ?? .None
+    }
+    if t.kind(expr) != .ExprVariable { return .None }
+    // the parameter map is keyed by the variable name as written, `$` included
+    let .Some(name) = identifier_name(t, t.child(expr, .Name)) else { return .None }
+    let .Some(i) = s.enclosing_scope_index(at) else { return .None }
+    s.function_scopes[i].parameter_types.lookup(name) ?? .None
+}
+
+/// Declared type of a `$this->property` fetch.
+priv fn Scopes.resolve_property_type(s: Scopes, t: Tree, expr: u32) -> Option<str> {
+    if t.kind(expr) != .ExprPropertyFetch || !is_this(t, t.child(expr, .Var)) { return .None }
+    let .Some(prop) = identifier_name(t, t.child(expr, .Prop)) else { return .None }
+    let .Some(decl) = s.property_types.lookup(prop) ?? .None else { return .None }
+    declared_type_name(t, decl)
+}
+
+/// Type of a literal, a resolvable variable or a type-bearing binary
+/// operator at the given position; `.None` when no single name fits.
+pub fn Scopes.resolve_value(mut s: Scopes, t: Tree, expr: u32, at: Option<Pos>) -> Option<str> {
+    s.infer_value_type(t, .Some(expr), at, Set.new())
+}
+
+/// Class name of an expression - a `new Foo()` or a variable tracing to one. `.None` for builtin types.
+pub fn Scopes.resolve_class(mut s: Scopes, t: Tree, expr: u32, at: Option<Pos>) -> Option<str> {
+    let .Some(x) = s.resolve_value(t, expr, at) else { return .None }
+    if is_builtin_type(x) { .None } else { .Some(x) }
+}
+
+/// Trace a variable to its single definition in the nearest enclosing
+/// scope. `seen` breaks cycles such as `$a = $a + 1`.
+priv fn Scopes.resolve_variable_type(mut s: Scopes, t: Tree, name: str, at: Option<Pos>, seen: Set<str>) -> Option<str> {
+    if seen.contains(name) { return .None }
+    let .Some(i) = s.enclosing_scope_index(at) else { return .None }
+    // a variable's type is a pure function of its scope, so it is memoised
+    if s.function_scopes[i].resolved_variables.lookup(name) is .Some(cached) { return cached }
+    let resolved = s.resolve_variable_in_scope(t, name, i, at, seen)
+    s.function_scopes[i].resolved_variables.insert(name.clone(), resolved.clone())
+    resolved
+}
+
+priv fn Scopes.resolve_variable_in_scope(mut s: Scopes, t: Tree, name: str, i: u64, at: Option<Pos>, seen: Set<str>) -> Option<str> {
+    let parameter_type = s.function_scopes[i].parameter_types.lookup(name)
+    let assigned: Vec<Option<u32>> = s.function_scopes[i].assigned_values.lookup(name) ?? []
+    let count = assigned.len() + if parameter_type.is_some() { 1 } else { 0 }
+    if count != 1 { return .None }
+    if parameter_type is .Some(ty) { return builtin_type_name(t, ty) }
+    let next_seen = seen.clone()
+    next_seen.insert(name.clone())
+    s.infer_value_type(t, assigned[0], at, next_seen)
+}
+
+priv fn Scopes.infer_value_type(mut s: Scopes, t: Tree, expr: Option<u32>, at: Option<Pos>, seen: Set<str>) -> Option<str> {
+    let .Some(n) = expr else { return .None }
+    match t.kind(n) {
+        .ScalarString | .ExprBinaryConcat => .Some("string"),
+        .ScalarLnumber | .ExprBinaryMod => .Some("int"),
+        .ScalarDnumber => .Some("float"),
+        .ExprArray => .Some("array"),
+        .ExprConstFetch => if is_boolean_constant(t, n) { .Some("bool") } else { .None },
+        .ExprVariable => {
+            let .Some(name) = identifier_name(t, t.child(n, .Name)) else { return .None }
+            s.resolve_variable_type(t, name, at, seen)
+        },
+        .ExprBinaryPlus | .ExprBinaryMinus | .ExprBinaryMul | .ExprBinaryPow => {
+            s.combine_numeric_types(t, t.child(n, .Left), t.child(n, .Right), at, seen)
+        },
+        .ExprNew => class_name_from_new(t, n),
+        .ExprFunctionCall => builtin_call_return_type(t, n),
+        .ExprMethodCall => s.resolve_method_return_type(t, n),
+        _ => .None,
+    }
+}
+
+/// Declared return type of a `$this->method()` call to a method of the
+/// collected subtree, matched case-insensitively.
+priv fn Scopes.resolve_method_return_type(s: Scopes, t: Tree, call: u32) -> Option<str> {
+    if !is_this(t, t.child(call, .Var)) { return .None }
+    let .Some(method) = identifier_name(t, t.child(call, .Method)) else { return .None }
+    let .Some(decl) = s.method_return_types.lookup(std.text.ascii_lower_str(method)) ?? .None else { return .None }
+    declared_type_name(t, decl)
+}
+
+/// Result type of an arithmetic operator: float when either numeric operand is float, otherwise int.
+priv fn Scopes.combine_numeric_types(mut s: Scopes, t: Tree, left: Option<u32>, right: Option<u32>, at: Option<Pos>, seen: Set<str>) -> Option<str> {
+    let l = s.infer_value_type(t, left, at, seen)
+    let r = s.infer_value_type(t, right, at, seen)
+    let .Some(lt) = l else { return .None }
+    let .Some(rt) = r else { return .None }
+    if !is_numeric_type(lt) || !is_numeric_type(rt) { return .None }
+    if lt == "float" || rt == "float" { return .Some("float") }
+    .Some("int")
+}
+
+priv fn Scopes.add_scope(mut s: Scopes, t: Tree, n: u32) {
+    let .Some(pos) = t.pos(n) else { return }
+    s.function_scopes.push(FunctionScope {
+        pos,
+        parameter_types: parameter_type_map(t, n),
+        assigned_values: Map.new(),
+        resolved_variables: Map.new(),
+    })
+}
+
+/// Index of the innermost scope whose byte range contains `target`; the
+/// first one wins among equally wide scopes.
+priv fn Scopes.enclosing_scope_index(s: Scopes, target: Option<Pos>) -> Option<u64> {
+    let .Some(p) = target else { return .None }
+    let innermost: Option<u64> = .None
+    for i in 0..s.function_scopes.len() {
+        let scope = s.function_scopes[i].pos
+        if scope.start_pos > p.start_pos || scope.end_pos < p.end_pos { continue }
+        let better = match innermost {
+            .None => true,
+            .Some(c) => s.function_scopes[i].width() < s.function_scopes[c].width(),
+        }
+        if better { innermost = .Some(i) }
+    }
+    innermost
+}
+
+/// Whether a resolved type name is a PHP builtin type rather than a class.
+pub fn is_builtin_type(name: str) -> bool {
+    name == "int" || name == "float" || name == "string" || name == "bool" || name == "array"
+        || name == "object" || name == "iterable" || name == "callable" || name == "void"
+        || name == "null" || name == "false" || name == "true" || name == "mixed" || name == "never"
+        || name == "self" || name == "static" || name == "parent"
+}
+
+/// Return type of a call to an internal function with a single,
+/// unconditional scalar return, read from a plain single-part name.
+priv fn builtin_call_return_type(t: Tree, call: u32) -> Option<str> {
+    let .Some(f) = t.child(call, .Function) else { return .None }
+    if t.kind(f) != .Name { return .None }
+    let parts = t.list_of(f, .Parts)
+    if parts.len() != 1 || t.kind(parts[0]) != .NamePart { return .None }
+    builtin_return_type(std.text.ascii_lower_str(t.value_of(parts[0], .Value)))
+}
+
+priv const STRING_FUNCTIONS: [str; 51] = [
+    "sprintf", "vsprintf", "strtolower", "strtoupper", "lcfirst", "ucfirst", "ucwords", "trim",
+    "ltrim", "rtrim", "str_repeat", "str_pad", "strrev", "nl2br", "addslashes", "stripslashes",
+    "addcslashes", "stripcslashes", "quotemeta", "htmlspecialchars", "htmlentities",
+    "html_entity_decode", "htmlspecialchars_decode", "strip_tags", "dechex", "decoct", "decbin",
+    "chr", "str_rot13", "number_format", "serialize", "base64_encode", "bin2hex", "urlencode",
+    "urldecode", "rawurlencode", "rawurldecode", "implode", "join", "basename", "dirname",
+    "uniqid", "preg_quote", "gettype", "date", "gmdate", "md5", "sha1", "mb_strtolower",
+    "mb_strtoupper", "mb_convert_case",
+]
+
+priv const INT_FUNCTIONS: [str; 25] = [
+    "strlen", "count", "sizeof", "strcmp", "strcasecmp", "strncmp", "strncasecmp", "strnatcmp",
+    "strnatcasecmp", "ord", "crc32", "time", "intdiv", "levenshtein", "similar_text",
+    "substr_count", "strspn", "strcspn", "rand", "mt_rand", "random_int", "getrandmax",
+    "mt_getrandmax", "memory_get_usage", "memory_get_peak_usage",
+]
+
+priv const FLOAT_FUNCTIONS: [str; 24] = [
+    "floatval", "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh",
+    "tanh", "exp", "log", "log10", "deg2rad", "rad2deg", "hypot", "fmod", "pi", "lcg_value",
+    "ceil", "floor", "round",
+]
+
+priv const BOOL_FUNCTIONS: [str; 46] = [
+    "ctype_alpha", "ctype_alnum", "ctype_digit", "ctype_space", "ctype_upper", "ctype_lower",
+    "ctype_punct", "ctype_xdigit", "ctype_cntrl", "ctype_graph", "ctype_print", "is_array",
+    "is_string", "is_int", "is_integer", "is_long", "is_float", "is_double", "is_bool", "is_null",
+    "is_object", "is_callable", "is_iterable", "is_scalar", "is_numeric", "is_countable", "is_a",
+    "is_subclass_of", "boolval", "in_array", "array_key_exists", "key_exists", "str_contains",
+    "str_starts_with", "str_ends_with", "function_exists", "method_exists", "property_exists",
+    "class_exists", "interface_exists", "trait_exists", "enum_exists", "defined",
+    "extension_loaded", "hash_equals", "fnmatch",
+]
+
+/// Internal functions returning the same scalar in every case across PHP 7
+/// and 8 - never a union, nullable, or an in-band `false`/`null`.
+priv fn builtin_return_type(f: str) -> Option<str> {
+    for x in STRING_FUNCTIONS { if x == f { return .Some("string") } }
+    for x in INT_FUNCTIONS { if x == f { return .Some("int") } }
+    for x in FLOAT_FUNCTIONS { if x == f { return .Some("float") } }
+    for x in BOOL_FUNCTIONS { if x == f { return .Some("bool") } }
+    .None
+}
+
+/// Class of a `new Foo()` with a plain single-part class name, as written.
+priv fn class_name_from_new(t: Tree, n: u32) -> Option<str> {
+    let .Some(c) = t.child(n, .Class) else { return .None }
+    if t.kind(c) != .Name { return .None }
+    let parts = t.list_of(c, .Parts)
+    if parts.len() != 1 || t.kind(parts[0]) != .NamePart { return .None }
+    .Some(t.value_of(parts[0], .Value))
+}
+
+priv fn is_numeric_type(name: str) -> bool { name == "int" || name == "float" }
+
+/// A parameter's declared type as a bare name: an identifier or a single-part
+/// name. Nullable, union and intersection types are unresolved.
+priv fn builtin_type_name(t: Tree, ty: Option<u32>) -> Option<str> {
+    let .Some(n) = ty else { return .None }
+    if t.kind(n) == .Identifier { return .Some(t.value_of(n, .Value)) }
+    if t.kind(n) != .Name { return .None }
+    let parts = t.list_of(n, .Parts)
+    if parts.len() != 1 || t.kind(parts[0]) != .NamePart { return .None }
+    .Some(t.value_of(parts[0], .Value))
+}
+
+/// Every parameter name mapped to its declared type, untyped ones included.
+priv fn parameter_type_map(t: Tree, n: u32) -> Map<str, Option<u32>> {
+    let types: Map<str, Option<u32>> = Map.new()
+    for p in t.list_of(n, .Params) {
+        if t.kind(p) != .Parameter { continue }
+        let .Some(var) = t.child(p, .Var) else { continue }
+        if t.kind(var) != .ExprVariable { continue }
+        if identifier_name(t, t.child(var, .Name)) is .Some(name) { types.insert(name, t.child(p, .Type)) }
+    }
+    types
+}
+
+/// A declared type as a bare name: an identifier, the trailing segment of a
+/// class name, or the inner type of a nullable. Unions and intersections are unresolved.
+priv fn declared_type_name(t: Tree, n: u32) -> Option<str> {
+    match t.kind(n) {
+        .Identifier => .Some(t.value_of(n, .Value)),
+        .Nullable => {
+            let .Some(inner) = t.child(n, .Expr) else { return .None }
+            declared_type_name(t, inner)
+        },
+        .Name | .NameFullyQualified | .NameRelative => trailing_name_part(t, n),
+        _ => .None,
+    }
+}
+
+priv fn trailing_name_part(t: Tree, n: u32) -> Option<str> {
+    let parts = t.list_of(n, .Parts)
+    if parts.is_empty() { return .None }
+    let last = parts[parts.len() - 1]
+    if t.kind(last) == .NamePart { .Some(t.value_of(last, .Value)) } else { .None }
+}
+
+/// A variable's name without the leading `$`.
+priv fn variable_name(t: Tree, node: Option<u32>) -> Option<str> {
+    let .Some(n) = node else { return .None }
+    if t.kind(n) != .ExprVariable { return .None }
+    let .Some(name) = identifier_name(t, t.child(n, .Name)) else { return .None }
+    .Some(std.text.strip_prefix(name, "$") ?? name)
+}
+
+priv fn identifier_name(t: Tree, node: Option<u32>) -> Option<str> {
+    let .Some(n) = node else { return .None }
+    if t.kind(n) == .Identifier { .Some(t.value_of(n, .Value)) } else { .None }
+}
+
+/// Whether a node is the `$this` variable.
+priv fn is_this(t: Tree, node: Option<u32>) -> bool {
+    let .Some(n) = node else { return false }
+    if t.kind(n) != .ExprVariable { return false }
+    identifier_name(t, t.child(n, .Name)) == .Some("$$this")
+}
+
+/// Whether a constant fetch is `true` or `false`.
+priv fn is_boolean_constant(t: Tree, n: u32) -> bool {
+    let .Some(c) = t.child(n, .Const) else { return false }
+    if t.kind(c) != .Name { return false }
+    let .Some(name) = trailing_name_part(t, c) else { return false }
+    let lowered = std.text.ascii_lower_str(name)
+    lowered == "true" || lowered == "false"
+}

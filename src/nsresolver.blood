@@ -1,0 +1,274 @@
+/// Resolves class, function and constant names to fully qualified names,
+/// port of the Rust visitor/nsresolver.rs.
+namespace php_parser
+
+/// Attribute key under which the resolved name is stored.
+pub const RESOLVED_NAME: str = "resolvedName"
+
+/// Fully qualified name the resolver stored on node `n`, if any.
+pub fn resolved_name(a: Attrs, n: u32) -> Option<str> { a.get(n, RESOLVED_NAME) }
+
+/// Run a `NamespaceResolver` over `root` and return the resolved names.
+pub fn resolve_names(t: Tree, root: u32) -> Attrs {
+    let r = NamespaceResolver.new()
+    t.walk(root) { n => r.enter(t, n) }
+    std.mem.replace(mut r.attrs, Attrs.new())
+}
+
+/// Visitor storing the fully qualified name of every resolvable name and
+/// declaration in `attrs` under `RESOLVED_NAME`.
+pub struct NamespaceResolver {
+    pub ns: Namespace
+    pub attrs: Attrs
+}
+
+pub fn NamespaceResolver.new() -> NamespaceResolver {
+    NamespaceResolver { ns: Namespace.new(""), attrs: Attrs.new() }
+}
+
+/// Register the alias a `use` declaration introduces.
+pub fn NamespaceResolver.add_alias(mut r: NamespaceResolver, t: Tree, use_type: str, use_node: u32, prefix: Vec<u32>) {
+    if t.kind(use_node) != .StmtUse { return }
+    let ty = use_type.clone()
+    if t.child(use_node, .Type) is .Some(x) { ty = identifier_value(t, x) }
+    let use_parts = name_node_parts(t, t.child(use_node, .Uses))
+    let .Some(last) = use_parts.get_cloned(use_parts.len() - 1) else { return }
+    if use_parts.is_empty() || t.kind(last) != .NamePart { return }
+    let alias = match t.child(use_node, .Alias) {
+        .None => t.value_of(last, .Value),
+        .Some(a) => identifier_value(t, a),
+    }
+    let all = prefix.clone()
+    for p in use_parts { all.push(p) }
+    r.ns.add_alias(ty, concat_name_parts(t, all), alias)
+}
+
+/// Store `name` prefixed by the current namespace on node `n`.
+pub fn NamespaceResolver.add_namespaced_name(mut r: NamespaceResolver, n: u32, name: str) {
+    let resolved = r.ns.prefixed(name)
+    r.attrs.set(n, RESOLVED_NAME, resolved)
+}
+
+/// Resolve a name node and store the result on it.
+pub fn NamespaceResolver.resolve_name(mut r: NamespaceResolver, t: Tree, name_node: Option<u32>, alias_type: str) {
+    let .Some(n) = name_node else { return }
+    if r.ns.resolve_name(t, n, alias_type) is .Some(resolved) {
+        r.attrs.set(n, RESOLVED_NAME, resolved)
+    }
+}
+
+/// Resolve a type declaration, descending into nullable, union and intersection types.
+pub fn NamespaceResolver.resolve_type(mut r: NamespaceResolver, t: Tree, node: Option<u32>) {
+    let .Some(n) = node else { return }
+    match t.kind(n) {
+        .Nullable => r.resolve_type(t, t.child(n, .Expr)),
+        .Union | .Intersection => {
+            for m in t.list_of(n, .Types) { r.resolve_type(t, .Some(m)) }
+        },
+        .Name => {
+            if type_only_builtin(t, n) is .Some(builtin) {
+                r.attrs.set(n, RESOLVED_NAME, builtin)
+                return
+            }
+            r.resolve_name(t, .Some(n), "")
+        },
+        .NameRelative | .NameFullyQualified => r.resolve_name(t, .Some(n), ""),
+        _ => {},
+    }
+}
+
+priv fn NamespaceResolver.resolve_parameter_types(mut r: NamespaceResolver, t: Tree, n: u32) {
+    for p in t.list_of(n, .Params) {
+        if t.kind(p) == .Parameter { r.resolve_type(t, t.child(p, .Type)) }
+    }
+}
+
+priv fn NamespaceResolver.resolve_names(mut r: NamespaceResolver, t: Tree, n: u32, f: Field) {
+    for x in t.list_of(n, f) { r.resolve_name(t, .Some(x), "") }
+}
+
+priv fn NamespaceResolver.add_declared_name(mut r: NamespaceResolver, t: Tree, n: u32) {
+    if t.child(n, .Name) is .Some(name) { r.add_namespaced_name(n, identifier_value(t, name)) }
+}
+
+priv fn NamespaceResolver.add_use_aliases(mut r: NamespaceResolver, t: Tree, n: u32, prefix: Vec<u32>) {
+    let use_type = match t.child(n, .Type) {
+        .Some(x) => identifier_value(t, x),
+        .None => "",
+    }
+    for u in t.list_of(n, .Uses) { r.add_alias(t, use_type, u, prefix) }
+}
+
+/// Visit node `n`, before its children.
+pub fn NamespaceResolver.enter(mut r: NamespaceResolver, t: Tree, n: u32) {
+    match t.kind(n) {
+        .StmtNamespace => {
+            r.ns = match t.child(n, .Name) {
+                .Some(name) => Namespace.new(concat_name_parts(t, name_node_parts(t, .Some(name)))),
+                .None => Namespace.new(""),
+            }
+        },
+        .StmtUseList => r.add_use_aliases(t, n, []),
+        .StmtGroupUseList => r.add_use_aliases(t, n, name_node_parts(t, t.child(n, .Prefix))),
+        .StmtClass => {
+            r.resolve_name(t, t.child(n, .Extends), "")
+            r.resolve_names(t, n, .Implements)
+            r.add_declared_name(t, n)
+        },
+        .StmtEnum => {
+            r.resolve_names(t, n, .Implements)
+            r.add_declared_name(t, n)
+        },
+        .StmtInterface => {
+            r.resolve_names(t, n, .Extends)
+            r.add_declared_name(t, n)
+        },
+        .StmtTrait => r.add_declared_name(t, n),
+        .StmtFunction => {
+            r.add_declared_name(t, n)
+            r.resolve_parameter_types(t, n)
+            r.resolve_type(t, t.child(n, .ReturnType))
+        },
+        .StmtClassMethod | .ExprClosure | .ExprArrowFunction => {
+            r.resolve_parameter_types(t, n)
+            r.resolve_type(t, t.child(n, .ReturnType))
+        },
+        .StmtPropertyList | .StmtClassConstList => r.resolve_type(t, t.child(n, .Type)),
+        .PropertyHook => r.resolve_parameter_types(t, n),
+        .StmtConstList => {
+            for c in t.list_of(n, .Consts) {
+                if t.kind(c) == .StmtConstant { r.add_declared_name(t, c) }
+            }
+        },
+        .ExprStaticCall | .ExprStaticPropertyFetch | .ExprClassConstFetch | .ExprNew | .ExprInstanceOf => {
+            r.resolve_name(t, t.child(n, .Class), "")
+        },
+        .StmtCatch => r.resolve_names(t, n, .Types),
+        .ExprFunctionCall => r.resolve_name(t, t.child(n, .Function), "function"),
+        .ExprConstFetch => r.resolve_name(t, t.child(n, .Const), "const"),
+        .Attribute => r.resolve_name(t, t.child(n, .Name), ""),
+        .StmtTraitUse => {
+            r.resolve_names(t, n, .Traits)
+            for a in t.list_of(n, .Adaptations) {
+                match t.kind(a) {
+                    .StmtTraitUsePrecedence => {
+                        r.resolve_name(t, t.child(a, .Trait), "")
+                        r.resolve_names(t, a, .Insteadof)
+                    },
+                    .StmtTraitUseAlias => r.resolve_name(t, t.child(a, .Trait), ""),
+                    _ => {},
+                }
+            }
+        },
+        _ => {},
+    }
+}
+
+/// Lowercase name of a type that is a builtin only in type position: PHP 7
+/// code may still declare a class named Mixed or Never.
+priv fn type_only_builtin(t: Tree, n: u32) -> Option<str> {
+    let parts = t.list_of(n, .Parts)
+    if parts.len() != 1 || t.kind(parts[0]) != .NamePart { return .None }
+    let lowered = std.text.ascii_lower_str(t.value_of(parts[0], .Value))
+    if lowered == "null" || lowered == "false" || lowered == "true" || lowered == "mixed" || lowered == "never" {
+        return .Some(lowered)
+    }
+    .None
+}
+
+@derive(Eq, Hash)
+pub struct AliasKey {
+    /// "", "const" or "function".
+    pub ty: str
+    pub alias: str
+}
+
+/// Namespace context: the current namespace and its `use` aliases.
+pub struct Namespace {
+    pub name: str
+    /// Alias type and alias -> aliased name.
+    pub aliases: Map<AliasKey, str>
+}
+
+pub fn Namespace.new(name: str) -> Namespace { Namespace { name: name.clone(), aliases: Map.new() } }
+
+/// Register `alias` for `alias_name`; only constant aliases are case-sensitive.
+pub fn Namespace.add_alias(mut ns: Namespace, alias_type: str, alias_name: str, alias: str) {
+    let ty = std.text.ascii_lower_str(alias_type)
+    let key = if ty == "const" { alias.clone() } else { std.text.ascii_lower_str(alias) }
+    ns.aliases.insert(AliasKey { ty, alias: key }, alias_name.clone())
+}
+
+/// Fully qualified name of a name node, `.None` for any other node.
+pub fn Namespace.resolve_name(ns: Namespace, t: Tree, n: u32, alias_type: str) -> Option<str> {
+    let k = t.kind(n)
+    if k == .NameFullyQualified { return .Some(concat_name_parts(t, t.list_of(n, .Parts))) }
+    if k == .NameRelative { return .Some(ns.prefixed(concat_name_parts(t, t.list_of(n, .Parts)))) }
+    if k != .Name { return .None }
+    let parts = t.list_of(n, .Parts)
+    if parts.len() == 1 && t.kind(parts[0]) == .NamePart {
+        let part = std.text.ascii_lower_str(t.value_of(parts[0], .Value))
+        if alias_type == "const" && (part == "true" || part == "false" || part == "null") { return .Some(part) }
+        if alias_type.is_empty() && is_special_name(part) { return .Some(part) }
+    }
+    let .Some(alias_name) = ns.resolve_alias(t, n, alias_type) else {
+        // resolve as relative name if alias not found
+        return .Some(ns.prefixed(concat_name_parts(t, parts)))
+    }
+    if parts.len() > 1 {
+        // if name qualified, replace first part by alias
+        let rest = concat_name_parts(t, parts.slice(1, parts.len()))
+        return .Some("$alias_name\\$rest")
+    }
+    .Some(alias_name)
+}
+
+priv fn is_special_name(p: str) -> bool {
+    p == "self" || p == "static" || p == "parent" || p == "int" || p == "float" || p == "bool"
+        || p == "string" || p == "void" || p == "iterable" || p == "object"
+}
+
+/// Aliased name for the first part of a Name node, if an alias matches.
+pub fn Namespace.resolve_alias(ns: Namespace, t: Tree, n: u32, alias_type: str) -> Option<str> {
+    if t.kind(n) != .Name { return .None }
+    let parts = t.list_of(n, .Parts)
+    if parts.is_empty() || t.kind(parts[0]) != .NamePart { return .None }
+    let ty = std.text.ascii_lower_str(alias_type)
+    let first = t.value_of(parts[0], .Value)
+    if parts.len() > 1 {
+        // resolve aliases for qualified names, always against class alias type
+        first = std.text.ascii_lower_str(first)
+        ty = ""
+    } else if ty != "const" {
+        // constants are case-sensitive
+        first = std.text.ascii_lower_str(first)
+    }
+    ns.aliases.lookup(AliasKey { ty, alias: first })
+}
+
+/// `name` in the current namespace.
+pub fn Namespace.prefixed(ns: Namespace, name: str) -> str {
+    if ns.name.is_empty() { name.clone() } else { "${ns.name}\\$name" }
+}
+
+/// Parts of a Name, NameRelative or NameFullyQualified node; empty for anything else.
+priv fn name_node_parts(t: Tree, node: Option<u32>) -> Vec<u32> {
+    let .Some(n) = node else { return [] }
+    if t.is_name(n) { t.list_of(n, .Parts) } else { [] }
+}
+
+priv fn concat_name_parts(t: Tree, parts: Vec<u32>) -> str {
+    let out = ""
+    let first = true
+    for p in parts {
+        if t.kind(p) != .NamePart { continue }
+        if !first { out.push("\\") }
+        out.push(t.value_of(p, .Value))
+        first = false
+    }
+    out
+}
+
+priv fn identifier_value(t: Tree, n: u32) -> str {
+    if t.kind(n) == .Identifier { t.value_of(n, .Value) } else { "" }
+}

@@ -1,0 +1,530 @@
+/// Registry of class hierarchies and method signatures, keyed by fully
+/// qualified class name and gathered from one or more trees. Port of the Rust
+/// visitor/classresolver.rs.
+///
+/// Names come from the namespace resolver. A name declared more than once is
+/// marked ambiguous and lookups against it fail.
+namespace php_parser
+
+/// A method declaration: node `node` of the tree passed to the `tree`-th collect call, from 0.
+@derive(Copy, Eq)
+pub struct MethodRef {
+    pub tree: u32
+    pub node: u32
+}
+
+/// Resolved information for a single class name.
+pub struct ClassData {
+    /// Fully qualified parent name, empty when none.
+    pub parent: str = ""
+    /// Fully qualified names implemented, or extended by an interface.
+    pub interfaces: Vec<str> = []
+    pub is_interface: bool = false
+    /// Method name -> declared parameter names (with leading $).
+    pub methods: Map<str, Vec<str>> = Map.new()
+    /// Method name -> declaring node, for body inspection.
+    pub method_nodes: Map<str, MethodRef> = Map.new()
+    /// Methods whose body reads its arguments via func_get_args() and friends.
+    pub reads_arguments: Set<str> = Set.new()
+    /// Method name -> "public"/"protected"/"private".
+    pub visibility: Map<str, str> = Map.new()
+    /// Fully qualified names of the traits used here.
+    pub traits: Vec<str> = []
+    /// Property names declared here (no leading $), promotion included.
+    pub properties: Set<str> = Set.new()
+    /// Property name -> "public"/"protected"/"private".
+    pub property_visibility: Map<str, str> = Map.new()
+    /// Set when the name was declared more than once.
+    pub ambiguous: bool = false
+}
+
+/// Resolved class signatures and hierarchy, plus the names instantiated with `new`.
+pub struct Registry {
+    pub classes: Map<str, ClassData>
+    pub instantiated: Set<str>
+    pub anonymous_parents: Set<str>
+    /// Number of collect calls so far, the `tree` of the next `MethodRef`.
+    pub trees: u32 = 0
+}
+
+pub fn Registry.new() -> Registry {
+    Registry { classes: Map.new(), instantiated: Set.new(), anonymous_parents: Set.new() }
+}
+
+/// Resolve the names of `root`, then record every class declared under it.
+/// Variadic methods are omitted so calls to them are never matched.
+pub fn Registry.collect(mut r: Registry, t: Tree, root: u32) {
+    let attrs = resolve_names(t, root)
+    r.collect_with_resolved_names(t, attrs, root)
+}
+
+/// `collect` for a tree the namespace resolver already ran on.
+pub fn Registry.collect_with_resolved_names(mut r: Registry, t: Tree, attrs: Attrs, root: u32) {
+    r.collect_nodes(t, attrs, root, false)
+}
+
+/// Record only the trait declarations under an already resolved `root`,
+/// leaving its classes and interfaces out of the registry.
+pub fn Registry.collect_traits_with_resolved_names(mut r: Registry, t: Tree, attrs: Attrs, root: u32) {
+    r.collect_nodes(t, attrs, root, true)
+}
+
+priv fn Registry.collect_nodes(mut r: Registry, t: Tree, attrs: Attrs, root: u32, traits_only: bool) {
+    t.walk(root) { n => r.collect_node(t, attrs, n, traits_only) }
+    r.trees += 1
+}
+
+priv fn Registry.collect_node(mut r: Registry, t: Tree, attrs: Attrs, n: u32, traits_only: bool) {
+    match t.kind(n) {
+        .StmtClass => if !traits_only { r.collect_class(t, attrs, n) },
+        .StmtInterface => if !traits_only { r.collect_interface(t, attrs, n) },
+        .StmtTrait => r.collect_trait(t, attrs, n),
+        .ExprNew => {
+            if t.child(n, .Class) is .Some(c) && resolved_name(attrs, c) is .Some(x) { let _ = r.instantiated.insert(x) }
+        },
+        _ => {},
+    }
+}
+
+priv fn Registry.collect_class(mut r: Registry, t: Tree, attrs: Attrs, n: u32) {
+    let parent = ""
+    if t.child(n, .Extends) is .Some(e) && resolved_name(attrs, e) is .Some(x) { parent = x }
+
+    let .Some(class_fqn) = resolved_name(attrs, n) else {
+        // An anonymous class has no name to key the classes map by; only
+        // what it extends is worth keeping.
+        if !parent.is_empty() { let _ = r.anonymous_parents.insert(parent) }
+        return
+    }
+
+    if has_self_instantiation(t, attrs, n) { let _ = r.instantiated.insert(class_fqn.clone()) }
+
+    let stmts = t.list_of(n, .Stmts)
+    let props = declared_properties(t, stmts)
+    let data = ClassData {
+        parent,
+        interfaces: resolved_list(t, attrs, n, .Implements),
+        traits: trait_fqns(t, attrs, stmts),
+        properties: property_names(props),
+        property_visibility: property_visibilities(props),
+    }
+
+    for m in stmts {
+        if t.kind(m) != .StmtClassMethod { continue }
+        let .Some(method_name) = class_identifier_name(t, t.child(m, .Name)) else { continue }
+
+        // Visibility and the node are kept for variadic methods too.
+        data.visibility.insert(method_name.clone(), modifiers_visibility(t, m))
+        data.method_nodes.insert(method_name.clone(), MethodRef { tree: r.trees, node: m })
+
+        // A variadic swallows any argument count, so it is left unrecorded.
+        if is_variadic(t, m) { continue }
+
+        data.methods.insert(method_name.clone(), parameter_names(t, m))
+        if reads_arguments(t, m) { let _ = data.reads_arguments.insert(method_name) }
+    }
+
+    r.add(class_fqn, move data)
+}
+
+/// An interface declares no method bodies, so only the hierarchy is kept.
+priv fn Registry.collect_interface(mut r: Registry, t: Tree, attrs: Attrs, n: u32) {
+    let .Some(fqn) = resolved_name(attrs, n) else { return }
+    r.add(fqn, ClassData { is_interface: true, interfaces: resolved_list(t, attrs, n, .Extends) })
+}
+
+/// A trait keeps its property names and the traits it uses in turn.
+priv fn Registry.collect_trait(mut r: Registry, t: Tree, attrs: Attrs, n: u32) {
+    let .Some(fqn) = resolved_name(attrs, n) else { return }
+    let stmts = t.list_of(n, .Stmts)
+    r.add(fqn, ClassData { traits: trait_fqns(t, attrs, stmts), properties: property_names(declared_properties(t, stmts)) })
+}
+
+/// Whether any collected class or trait uses a trait the registry does not
+/// hold. An ambiguous trait name counts as resolved.
+pub fn Registry.has_unresolved_trait_reference(r: Registry) -> bool {
+    for data in r.classes.values_view() {
+        for x in data.traits {
+            if !r.classes.contains(x) { return true }
+        }
+    }
+    false
+}
+
+/// Declared parameter count of `method_name`, looked up from `class_fqn` up the parent chain.
+pub fn Registry.lookup_method_parameter_count(r: Registry, class_fqn: str, method_name: str) -> Option<u64> {
+    let .Some(names) = r.lookup_method_parameter_names(class_fqn, method_name) else { return .None }
+    .Some(names.len())
+}
+
+/// Declared parameter names (with $) of `method_name`, looked up from
+/// `class_fqn` up the parent chain. `.None` when a class in the chain is unknown
+/// or ambiguous, the method is not found, or it reads func_get_args().
+pub fn Registry.lookup_method_parameter_names(r: Registry, class_fqn: str, method_name: str) -> Option<Vec<str>> {
+    let seen: Set<str> = Set.new()
+    let fqn = class_fqn.clone()
+    while !fqn.is_empty() && seen.insert(fqn.clone()) {
+        let .Some(data) = r.unambiguous(fqn) else { return .None }
+        if data.methods.lookup(method_name) is .Some(names) {
+            // a method reading func_get_args() takes more arguments than it declares
+            if data.reads_arguments.contains(method_name) { return .None }
+            return .Some(names)
+        }
+        fqn = data.parent.clone()
+    }
+    .None
+}
+
+/// Whether a trait used by `class_fqn`, directly or through another trait,
+/// declares a property named `property_name` (without $). Best effort.
+pub fn Registry.trait_declares_property(r: Registry, class_fqn: str, property_name: str) -> bool {
+    let seen: Set<str> = Set.new()
+    r.any_used_trait(class_fqn, mut seen, .Some(property_name.clone()))
+}
+
+/// Whether `class_fqn` draws in a trait, directly or through another trait,
+/// that declares any property at all.
+pub fn Registry.uses_trait_declaring_property(r: Registry, class_fqn: str) -> bool {
+    let seen: Set<str> = Set.new()
+    r.any_used_trait(class_fqn, mut seen, .None)
+}
+
+/// Whether a known, unambiguous trait reachable from `fqn` declares
+/// `property`, or any property when it is `.None`.
+priv fn Registry.any_used_trait(r: Registry, fqn: str, mut seen: Set<str>, property: Option<str>) -> bool {
+    let .Some(data) = r.unambiguous(fqn) else { return false }
+    for x in data.traits {
+        if !seen.insert(x.clone()) { continue }
+        if r.unambiguous(x) is .Some(used) {
+            let found = match property {
+                .Some(p) => used.properties.contains(p),
+                .None => !used.properties.is_empty(),
+            }
+            if found { return true }
+        }
+        if r.any_used_trait(x, mut seen, property) { return true }
+    }
+    false
+}
+
+/// Whether `class_fqn` draws in a trait, directly or through another trait,
+/// whose declaration was not collected. An unknown or ambiguous class is unresolved too.
+pub fn Registry.uses_unresolved_trait(r: Registry, class_fqn: str) -> bool {
+    let seen: Set<str> = Set.new()
+    r.uses_unresolved_trait_seen(class_fqn, mut seen)
+}
+
+priv fn Registry.uses_unresolved_trait_seen(r: Registry, fqn: str, mut seen: Set<str>) -> bool {
+    let .Some(data) = r.unambiguous(fqn) else { return true }
+    for x in data.traits {
+        if seen.insert(x.clone()) && r.uses_unresolved_trait_seen(x, mut seen) { return true }
+    }
+    false
+}
+
+/// Walk up from `start_fqn` (the parent of the class in question) and report
+/// `(found, resolvable)`: found once an ancestor declares the method
+/// protected or public; not resolvable when a class in the chain is unknown or ambiguous.
+pub fn Registry.inherits_visible_method(r: Registry, start_fqn: str, method_name: str) -> (bool, bool) {
+    r.inherits_visible(start_fqn, method_name, false)
+}
+
+/// `inherits_visible_method` for a property.
+pub fn Registry.inherits_visible_property(r: Registry, start_fqn: str, property_name: str) -> (bool, bool) {
+    r.inherits_visible(start_fqn, property_name, true)
+}
+
+priv fn Registry.inherits_visible(r: Registry, start_fqn: str, name: str, property: bool) -> (bool, bool) {
+    let seen: Set<str> = Set.new()
+    let fqn = start_fqn.clone()
+    while !fqn.is_empty() && seen.insert(fqn.clone()) {
+        let .Some(data) = r.unambiguous(fqn) else { return (false, false) }
+        let vis = if property { data.property_visibility.lookup(name) } else { data.visibility.lookup(name) }
+        if vis == .Some("protected") || vis == .Some("public") { return (true, true) }
+        fqn = data.parent.clone()
+    }
+    (false, true)
+}
+
+/// Fully qualified names that at least one collected class extends, anonymous classes included.
+pub fn Registry.extended_class_names(r: Registry) -> Set<str> {
+    let extended: Set<str> = Set.new()
+    for data in r.classes.values_view() {
+        // an interface extending interfaces says nothing about a class having a child
+        if !data.is_interface && !data.parent.is_empty() { let _ = extended.insert(data.parent.clone()) }
+    }
+    for p in r.anonymous_parents.items_view() { let _ = extended.insert(p.clone()) }
+    extended
+}
+
+/// `(declared, resolvable)`: whether a collected class below `class_fqn`
+/// declares `method_name`. Not resolvable when `class_fqn` or a descendant
+/// is unknown or ambiguous, or an anonymous class extends one of them.
+pub fn Registry.descendant_declares_method(r: Registry, class_fqn: str, method_name: str) -> (bool, bool) {
+    let overrides: Vec<MethodRef> = []
+    match r.walk_descendants(class_fqn, method_name, true, mut overrides) {
+        .Some(declared) => (declared, true),
+        .None => (false, false),
+    }
+}
+
+/// The declaring node of every collected class below `class_fqn` that
+/// declares `method_name`, or `.None` when unresolvable under the same
+/// conditions as `descendant_declares_method`.
+pub fn Registry.descendant_overrides(r: Registry, class_fqn: str, method_name: str) -> Option<Vec<MethodRef>> {
+    let overrides: Vec<MethodRef> = []
+    if r.walk_descendants(class_fqn, method_name, false, mut overrides).is_none() { return .None }
+    .Some(overrides)
+}
+
+/// Visit every descendant of `class_fqn`: with `stop_on_declared`, until one
+/// declares `method_name` (then `.Some(true)`); otherwise pushing each
+/// declaring node of `method_name` onto `overrides`. `.None` when the
+/// hierarchy below is not provable.
+priv fn Registry.walk_descendants(r: Registry, class_fqn: str, method_name: str, stop_on_declared: bool, mut overrides: Vec<MethodRef>) -> Option<bool> {
+    if r.unambiguous(class_fqn).is_none() { return .None }
+    let children = r.child_names()
+    let seen: Set<str> = Set.new()
+    let _ = seen.insert(class_fqn.clone())
+    let pending: Vec<str> = [class_fqn.clone()]
+    while !pending.is_empty() {
+        let current = pending.pop() ?? ""
+        if r.anonymous_parents.contains(current) { return .None }
+        let kids: Vec<str> = children.lookup(current) ?? []
+        for child_fqn in kids {
+            if !seen.insert(child_fqn.clone()) { continue }
+            let .Some(child) = r.unambiguous(child_fqn) else { return .None }
+            if stop_on_declared {
+                if child.methods.contains(method_name) { return .Some(true) }
+            } else if child.method_nodes.lookup(method_name) is .Some(m) {
+                overrides.push(m)
+            }
+            pending.push(child_fqn.clone())
+        }
+    }
+    .Some(false)
+}
+
+/// Collected classes indexed by their parent.
+priv fn Registry.child_names(r: Registry) -> Map<str, Vec<str>> {
+    let children: Map<str, Vec<str>> = Map.new()
+    let names = r.classes.keys_view()
+    let datas = r.classes.values_view()
+    for i in 0..names.len() {
+        if !datas[i].parent.is_empty() { children.push_entry(datas[i].parent.clone(), names[i].clone()) }
+    }
+    children
+}
+
+/// Whether `class_fqn` is `ancestor_fqn` itself, extends it or implements
+/// it, through any number of collected declarations. A lower bound: false
+/// only means "not provable from the collected files".
+pub fn Registry.is_subtype_of(r: Registry, class_fqn: str, ancestor_fqn: str) -> bool {
+    if class_fqn.is_empty() || ancestor_fqn.is_empty() { return false }
+    let seen: Set<str> = Set.new()
+    r.is_subtype_of_seen(class_fqn, ancestor_fqn, mut seen)
+}
+
+priv fn Registry.is_subtype_of_seen(r: Registry, class_fqn: str, ancestor_fqn: str, mut seen: Set<str>) -> bool {
+    if class_fqn == ancestor_fqn { return true }
+    if !seen.insert(class_fqn.clone()) { return false }
+    let .Some(data) = r.unambiguous(class_fqn) else { return false }
+    if !data.parent.is_empty() && r.is_subtype_of_seen(data.parent, ancestor_fqn, mut seen) { return true }
+    for i in data.interfaces {
+        if r.is_subtype_of_seen(i, ancestor_fqn, mut seen) { return true }
+    }
+    false
+}
+
+/// Every interface `class_fqn` implements, directly, through a parent class
+/// or through interface inheritance, sorted.
+pub fn Registry.interfaces_of(r: Registry, class_fqn: str) -> Vec<str> {
+    let interfaces: Set<str> = Set.new()
+    let seen: Set<str> = Set.new()
+    r.collect_interfaces(class_fqn, mut interfaces, mut seen)
+    let out = interfaces.items()
+    out.sort()
+    out
+}
+
+priv fn Registry.collect_interfaces(r: Registry, fqn: str, mut interfaces: Set<str>, mut seen: Set<str>) {
+    if fqn.is_empty() || !seen.insert(fqn.clone()) { return }
+    let .Some(data) = r.unambiguous(fqn) else { return }
+    for i in data.interfaces {
+        let _ = interfaces.insert(i.clone())
+        // pull in the interfaces it extends
+        r.collect_interfaces(i, mut interfaces, mut seen)
+    }
+    // inherit the parent class's interfaces
+    r.collect_interfaces(data.parent, mut interfaces, mut seen)
+}
+
+/// Whether the name was collected as an interface declaration.
+pub fn Registry.is_interface(r: Registry, fqn: str) -> bool {
+    if r.unambiguous(fqn) is .Some(data) { data.is_interface } else { false }
+}
+
+/// Whether `class_fqn` was declared exactly once.
+pub fn Registry.is_unique(r: Registry, class_fqn: str) -> bool { r.unambiguous(class_fqn).is_some() }
+
+/// Whether `class_fqn` is the target of a `new` anywhere in the collected
+/// files; `new self` / `new static` count for the enclosing class.
+pub fn Registry.is_instantiated(r: Registry, class_fqn: str) -> bool { r.instantiated.contains(class_fqn) }
+
+priv fn Registry.unambiguous(r: Registry, fqn: str) -> Option<ClassData> {
+    let .Some(data) = r.classes.get_cloned(fqn) else { return .None }
+    if data.ambiguous { .None } else { .Some(data) }
+}
+
+priv fn Registry.add(mut r: Registry, move class_fqn: str, move data: ClassData) {
+    if r.classes.contains(class_fqn) {
+        r.classes.modify(class_fqn) { d => d.ambiguous = true }
+        return
+    }
+    r.classes.insert(move class_fqn, move data)
+}
+
+/// Fully qualified names of the traits pulled in by `use` statements in `stmts`.
+priv fn trait_fqns(t: Tree, attrs: Attrs, stmts: Vec<u32>) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in stmts {
+        if t.kind(s) != .StmtTraitUse { continue }
+        for x in resolved_list(t, attrs, s, .Traits) { out.push(x.clone()) }
+    }
+    out
+}
+
+/// Resolved names of list field `f` of `n`, dropping the unresolved ones.
+priv fn resolved_list(t: Tree, attrs: Attrs, n: u32, f: Field) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in t.list_of(n, f) {
+        if resolved_name(attrs, x) is .Some(name) { out.push(name) }
+    }
+    out
+}
+
+priv struct DeclaredProperty {
+    name: str
+    visibility: str
+}
+
+priv fn property_names(props: Vec<DeclaredProperty>) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for p in props { let _ = out.insert(p.name.clone()) }
+    out
+}
+
+priv fn property_visibilities(props: Vec<DeclaredProperty>) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for p in props { out.insert(p.name.clone(), p.visibility.clone()) }
+    out
+}
+
+/// Every declared property (without $) with its visibility: plain declarations
+/// and constructor-promoted parameters, in declaration order.
+priv fn declared_properties(t: Tree, stmts: Vec<u32>) -> Vec<DeclaredProperty> {
+    let out: Vec<DeclaredProperty> = []
+    for s in stmts {
+        if t.kind(s) == .StmtPropertyList {
+            let visibility = modifiers_visibility(t, s)
+            for p in t.list_of(s, .Props) {
+                if t.kind(p) == .StmtProperty && property_variable_name(t, t.child(p, .Var)) is .Some(name) {
+                    out.push(DeclaredProperty { name, visibility: visibility.clone() })
+                }
+            }
+        } else if t.kind(s) == .StmtClassMethod {
+            let .Some(name) = class_identifier_name(t, t.child(s, .Name)) else { continue }
+            if std.text.ascii_lower_str(name) != "__construct" { continue }
+            for p in t.list_of(s, .Params) {
+                if t.kind(p) != .Parameter { continue }
+                // a parameter with no modifier promotes nothing
+                if t.list_of(p, .Modifiers).is_empty() { continue }
+                if property_variable_name(t, t.child(p, .Var)) is .Some(pname) {
+                    out.push(DeclaredProperty { name: pname, visibility: modifiers_visibility(t, p) })
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Visibility the modifiers of `n` declare, "public" when none is present.
+priv fn modifiers_visibility(t: Tree, n: u32) -> str {
+    for m in t.list_of(n, .Modifiers) {
+        if t.kind(m) != .Identifier { continue }
+        let v = std.text.ascii_lower_str(t.value_of(m, .Value))
+        if v == "public" || v == "protected" || v == "private" { return v }
+    }
+    "public"
+}
+
+/// A property variable's name without its $.
+priv fn property_variable_name(t: Tree, node: Option<u32>) -> Option<str> {
+    let .Some(n) = node else { return .None }
+    if t.kind(n) != .ExprVariable { return .None }
+    let .Some(name) = class_identifier_name(t, t.child(n, .Name)) else { return .None }
+    .Some(std.text.strip_prefix(name, "$") ?? name)
+}
+
+/// Whether the class body instantiates itself with `new self` or `new static`.
+/// Nested classes count too, which only makes the answer more conservative.
+priv fn has_self_instantiation(t: Tree, attrs: Attrs, class_node: u32) -> bool {
+    let found = false
+    t.walk(class_node) { n =>
+        if t.kind(n) == .ExprNew && t.child(n, .Class) is .Some(c) {
+            if t.kind(c) == .Identifier {
+                // `static` is an Identifier the namespace resolver leaves untouched
+                let v = std.text.ascii_lower_str(t.value_of(c, .Value))
+                if v == "self" || v == "static" { found = true }
+            } else {
+                let r = resolved_name(attrs, c)
+                if r == .Some("self") || r == .Some("static") { found = true }
+            }
+        }
+    }
+    found
+}
+
+/// Whether the method body calls func_get_args(), func_get_arg() or
+/// func_num_args(), nested closures included.
+priv fn reads_arguments(t: Tree, method: u32) -> bool {
+    let .Some(body) = t.child(method, .Stmt) else { return false }
+    let found = false
+    t.walk(body) { n =>
+        if t.kind(n) == .ExprFunctionCall && t.child(n, .Function) is .Some(f) {
+            if t.kind(f) == .Name || t.kind(f) == .NameFullyQualified {
+                let parts = t.list_of(f, .Parts)
+                if parts.len() == 1 && t.kind(parts[0]) == .NamePart {
+                    let v = std.text.ascii_lower_str(t.value_of(parts[0], .Value))
+                    if v == "func_get_args" || v == "func_get_arg" || v == "func_num_args" { found = true }
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Variable name of each parameter in declared order; "" when unresolvable.
+priv fn parameter_names(t: Tree, method: u32) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in t.list_of(method, .Params) {
+        let name = ""
+        if t.kind(p) == .Parameter && t.child(p, .Var) is .Some(v) && t.kind(v) == .ExprVariable {
+            name = class_identifier_name(t, t.child(v, .Name)) ?? ""
+        }
+        out.push(name)
+    }
+    out
+}
+
+priv fn class_identifier_name(t: Tree, node: Option<u32>) -> Option<str> {
+    let .Some(n) = node else { return .None }
+    if t.kind(n) == .Identifier { .Some(t.value_of(n, .Value)) } else { .None }
+}
+
+priv fn is_variadic(t: Tree, method: u32) -> bool {
+    for p in t.list_of(method, .Params) {
+        if t.kind(p) == .Parameter && t.has(p, .VariadicTkn) { return true }
+    }
+    false
+}

@@ -1,0 +1,48 @@
+/// Reads the `/** */` doc comment preceding a declaration, port of the Rust visitor/doccomment.rs.
+namespace php_parser
+
+/// The doc comment immediately preceding a declaration node: a class,
+/// interface, trait, enum, function, method, property list or class constant
+/// list. When several precede it, the closest one wins. `.None` for other nodes.
+pub fn get_doc_comment(t: Tree, n: u32) -> Option<Token> {
+    let found: Option<Token> = .None
+    for i in leading_tokens(t, n) {
+        let tok = t.tok(i)
+        if !tok.has_ff { continue }
+        for k in tok.ff_start.to_u64()..tok.ff_end.to_u64() {
+            if t.ff[k].id == T_DOC_COMMENT { found = .Some(t.ff[k]) }
+        }
+    }
+    found
+}
+
+/// `get_doc_comment` as text, "" when there is none.
+pub fn get_doc_comment_text(t: Tree, n: u32) -> str {
+    let .Some(doc) = get_doc_comment(t, n) else { return "" }
+    if !doc.has_value { return "" }
+    std.text.from_utf8_lossy(t.src.view_of()[doc.value_start.to_u64()..doc.value_end.to_u64()])
+}
+
+/// Tokens that may carry the doc comment in their free-floating tokens: each
+/// attribute group opener, each modifier and the declaration keyword.
+priv fn leading_tokens(t: Tree, n: u32) -> Vec<u32> {
+    let keyword: Option<Field> = match t.kind(n) {
+        .StmtClass => .Some(Field.ClassTkn),
+        .StmtInterface => .Some(Field.InterfaceTkn),
+        .StmtTrait => .Some(Field.TraitTkn),
+        .StmtEnum => .Some(Field.EnumTkn),
+        .StmtFunction | .StmtClassMethod => .Some(Field.FunctionTkn),
+        .StmtClassConstList => .Some(Field.ConstTkn),
+        .StmtPropertyList => .None,
+        _ => return [],
+    }
+    let out: Vec<u32> = []
+    for g in t.list_of(n, .AttrGroups) {
+        if t.kind(g) == .AttributeGroup && t.tok_of(g, .OpenAttributeTkn) is .Some(x) { out.push(x) }
+    }
+    for m in t.list_of(n, .Modifiers) {
+        if t.kind(m) == .Identifier && t.tok_of(m, .IdentifierTkn) is .Some(x) { out.push(x) }
+    }
+    if keyword is .Some(f) && t.tok_of(n, f) is .Some(x) { out.push(x) }
+    out
+}

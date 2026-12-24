@@ -1,0 +1,78 @@
+// Port of php-parser-in-rust tests/walk_mut.rs. The leading_token tests need
+// the leading-token visitor, which belongs to the printer port.
+namespace php_parser
+
+priv fn kinds_walk(t: Tree, root: u32) -> Vec<str> {
+    let kinds: Vec<str> = []
+    t.walk(root) { n => kinds.push(t.kind(n).name()) }
+    kinds
+}
+
+priv fn kinds_walk_mut(mut t: Tree, root: u32) -> Vec<str> {
+    let kinds: Vec<str> = []
+    walk_mut(mut t, root) { t2, n => kinds.push(t2.kind(n).name()) }
+    kinds
+}
+
+test "walk_visits_parents_before_children" {
+    let r = parse(std.bytes.of_str("<?php\n$$a = 1 + 2;\n"), Version.new(8, 3))
+    assert kinds_walk(r.tree, r.root ?? 0) == ["Root", "StmtExpression", "ExprAssign", "ExprVariable", "Identifier", "ExprBinaryPlus", "ScalarLnumber", "ScalarLnumber"]
+}
+
+test "walk_mut_visits_the_nodes_of_walk_in_order" {
+    let r = parse(std.bytes.of_str("<?php\nfinal class Some extends Other {\n    public function run(int $$a): ?int {\n        return $$this->call($$a, [1, 2]) ?? null;\n    }\n}\n"), Version.new(8, 3))
+    let root = r.root ?? 0
+    let read_only = kinds_walk(r.tree, root)
+    let mutable = kinds_walk_mut(mut r.tree, root)
+    assert read_only.len() > 20
+    assert read_only == mutable
+}
+
+test "walk_mut_renames_a_method_call" {
+    let r = parse(std.bytes.of_str("<?php\n$$this->old($$value);\n"), Version.new(8, 3))
+    let root = r.root ?? 0
+    walk_mut(mut r.tree, root) { t, n =>
+        if t.kind(n) == .ExprMethodCall && t.child(n, .Method) is .Some(m) && t.kind(m) == .Identifier {
+            t.with_value(m, .Value, "renamed")
+            let s = t.find(m, .Value)
+            let tok = t.tok(t.tok_of(m, .IdentifierTkn) ?? 0)
+            tok.value_start = t.slots[s.to_u64()].a
+            tok.value_end = t.slots[s.to_u64()].b
+            let id = t.add_token(tok)
+            t.set_tok(m, .IdentifierTkn, id)
+        }
+    }
+    let names: Vec<str> = []
+    r.tree.walk(root) { n =>
+        if r.tree.kind(n) == .Identifier { names.push(r.tree.to_string(n)) }
+    }
+    assert names == ["$$this", "renamed", "$$value"]
+    let calls: Vec<u32> = []
+    r.tree.walk(root) { n =>
+        if r.tree.kind(n) == .ExprMethodCall { calls.push(n) }
+    }
+    let m = r.tree.child(calls[0], .Method) ?? 0
+    let tok = r.tree.tok(r.tree.tok_of(m, .IdentifierTkn) ?? 0)
+    assert std.text.from_utf8_lossy(r.tree.src.view_of()[tok.value_start.to_u64()..tok.value_end.to_u64()]) == "renamed"
+}
+
+test "walk_visits_the_hooks_of_a_property" {
+    let r = parse(std.bytes.of_str("<?php\nclass Some {\n    public array $$items {\n        get => $$this->map;\n    }\n}\n"), Version.new(8, 4))
+    let root = r.root ?? 0
+    let read_only = kinds_walk(r.tree, root)
+    let mutable = kinds_walk_mut(mut r.tree, root)
+    assert read_only.contains("PropertyHook")
+    assert read_only.contains("ExprPropertyFetch")
+    assert read_only == mutable
+}
+
+test "walk_skip_children" {
+    let r = parse(std.bytes.of_str("<?php\nfoo(1);\nbar(2);\n"), Version.new(8, 3))
+    let w = Walk.new(r.root ?? 0)
+    let kinds: Vec<str> = []
+    while w.next(r.tree) is .Some(n) {
+        kinds.push(r.tree.kind(n).name())
+        if r.tree.kind(n) == .StmtExpression { w.skip_children() }
+    }
+    assert kinds == ["Root", "StmtExpression", "StmtExpression"]
+}

@@ -1,0 +1,25 @@
+/// Building nodes by hand, like the Rust `Node { .. }.node(arena)`.
+namespace php_parser
+
+/// New node of `kind` without a position.
+pub fn Tree.mk(mut t: Tree, kind: Kind) -> u32 { t.node(kind, .None) }
+
+/// Set child field `f` of `n` and return `n`.
+pub fn Tree.with(mut t: Tree, n: u32, f: Field, c: u32) -> u32 {
+    t.set_child(n, f, c)
+    n
+}
+
+/// Set list field `f` of `n` and return `n`.
+pub fn Tree.with_list(mut t: Tree, n: u32, f: Field, move cs: Vec<u32>) -> u32 {
+    t.set_children(n, f, move cs)
+    n
+}
+
+/// Set `[]byte` field `f` of `n` to `text`, appended to the source, and return `n`.
+pub fn Tree.with_value(mut t: Tree, n: u32, f: Field, text: str) -> u32 {
+    let a = t.src.len().to_u32()
+    for i in 0..text.len() { t.src.push(text.byte(i)) }
+    t.set_bytes(n, f, a, t.src.len().to_u32())
+    n
+}
